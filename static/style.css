@@ -1,1 +1,711 @@
 
+/* ==========================================
+   GLOBAL STYLING
+========================================== */
+
+* {
+    box-sizing: border-box;
+}
+
+:root {
+    font-family: Inter, "Segoe UI", Arial, sans-serif;
+    color: #202938;
+    background: #f3f5f9;
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+}
+
+.page {
+    width: min(100% - 32px, 1320px);
+    margin: 0 auto;
+    padding: 24px 0;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+
+/* ==========================================
+   COMMON PANEL
+========================================== */
+
+.panel {
+    background: #ffffff;
+    border: 1px solid #e7eaf0;
+    border-radius: 18px;
+    box-shadow: 0 16px 45px rgba(31, 45, 61, .07);
+}
+
+.eyebrow {
+    color: #6375a5;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: .14em;
+}
+
+.muted {
+    color: #778195;
+    line-height: 1.6;
+}
+
+
+/* ==========================================
+   LOGIN AND REGISTRATION
+========================================== */
+
+.auth-panel {
+    width: min(100%, 440px);
+    margin: 5vh auto;
+    padding: 38px;
+}
+
+h1 {
+    margin: 12px 0 8px;
+    font-size: 30px;
+    letter-spacing: -.04em;
+}
+
+form {
+    margin-top: 26px;
+}
+
+label {
+    display: block;
+    margin: 17px 0 7px;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+input {
+    width: 100%;
+    padding: 13px 14px;
+    border: 1px solid #dce1ea;
+    border-radius: 9px;
+    font: inherit;
+    outline: none;
+}
+
+input:focus {
+    border-color: #6179c8;
+    box-shadow: 0 0 0 3px rgba(97,121,200,.12);
+}
+
+small {
+    display: block;
+    margin-top: 7px;
+    color: #858da0;
+}
+
+button {
+    border: 0;
+    border-radius: 9px;
+    padding: 13px 18px;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.primary {
+    width: 100%;
+    margin-top: 24px;
+    color: #ffffff;
+    background: #435db5;
+}
+
+.primary:hover {
+    background: #344b9b;
+}
+
+.switch {
+    margin: 24px 0 0;
+    text-align: center;
+    color: #778195;
+    font-size: 14px;
+}
+
+a {
+    color: #435db5;
+    font-weight: 700;
+    text-decoration: none;
+}
+
+a:hover {
+    text-decoration: underline;
+}
+
+
+/* ==========================================
+   FLASH MESSAGES
+========================================== */
+
+.messages {
+    width: min(100%, 440px);
+    margin: 0 auto 16px;
+}
+
+.message {
+    padding: 12px 15px;
+    border-radius: 9px;
+    margin-bottom: 8px;
+    font-size: 14px;
+}
+
+.message.error {
+    color: #8b2525;
+    background: #fff0f0;
+}
+
+.message.success {
+    color: #17623a;
+    background: #eaf8ef;
+}
+
+.message.info {
+    color: #284b82;
+    background: #edf3ff;
+}
+
+
+/* ==========================================
+   PANEL 1 - TOP HEADER
+========================================== */
+
+.dashboard-top-panel {
+    width: 100%;
+    min-height: 90px;
+
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+
+    padding: 16px 24px;
+
+    background: #f9d5d5;
+    border: 1px solid #e7eaf0;
+    border-radius: 12px;
+
+    box-shadow: 0 8px 25px rgba(31, 45, 61, .05);
+    margin-bottom: 12px;
+}
+
+.panel-heading {
+    font-size: 35px;
+    font-weight: 800;
+    color: #60bc76;
+}
+
+
+/* ==========================================
+   SESSION TIME AND LOGOUT
+========================================== */
+
+.top-actions {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.session-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+
+    min-width: 115px;
+    padding: 7px 14px;
+
+    background: #f5f7fc;
+    border: 1px solid #e7eaf0;
+    border-radius: 9px;
+}
+
+.timer-label {
+    color: #778195;
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .13em;
+}
+
+.countdown {
+    margin: 3px 0 0;
+    color: #344b9b;
+    font-size: 21px;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+}
+
+.top-actions form {
+    margin: 0;
+}
+
+.logout {
+    color: #ffffff;
+    background: #27334b;
+    padding: 12px 20px;
+}
+
+.logout:hover {
+    background: #111a2b;
+}
+
+
+/* ==========================================
+   MAIN DASHBOARD GRID
+========================================== */
+
+.trading-layout {
+    display: grid;
+
+    grid-template-columns: 170px minmax(0, 1fr);
+
+    gap: 12px;
+
+    width: 100%;
+    min-height: 520px;
+}
+
+
+/* ==========================================
+   LEFT STOCK SIDEBAR
+========================================== */
+
+.stock-sidebar {
+    position: relative;
+
+    background: #ffffff;
+
+    border: 1px solid #e7eaf0;
+    border-radius: 12px;
+
+    padding: 15px;
+
+    min-width: 0;
+}
+
+.stock-sidebar h3 {
+    margin: 8px 0 18px;
+    font-size: 15px;
+    line-height: 1.4;
+}
+
+
+/* ==========================================
+   SEARCHABLE DROPDOWN
+========================================== */
+
+.dropdown-container {
+    position: relative;
+    width: 100%;
+}
+
+.dropdown-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+
+    width: 100%;
+
+    padding: 11px 9px;
+
+    background: #f5f7fc;
+    border: 1px solid #dce1ea;
+    border-radius: 8px;
+
+    font-size: 11px;
+    font-weight: 600;
+    color: #344b9b;
+
+    text-align: left;
+}
+
+.dropdown-toggle:hover {
+    background: #edf1fa;
+}
+
+.dropdown-arrow {
+    font-size: 10px;
+}
+
+
+/* Dropdown Menu */
+
+.dropdown-menu {
+    position: absolute;
+
+    top: calc(100% + 5px);
+    left: 0;
+
+    width: 100%;
+    min-width: 230px;
+
+    max-height: 390px;
+    overflow: hidden;
+
+    background: #ffffff;
+
+    border: 1px solid #dce1ea;
+    border-radius: 9px;
+
+    box-shadow: 0 12px 30px rgba(31, 45, 61, .13);
+
+    z-index: 100;
+    padding: 10px;
+}
+
+
+/* Search Input */
+
+.dropdown-menu input {
+    width: 100%;
+    padding: 10px;
+
+    font-size: 12px;
+
+    margin-bottom: 8px;
+
+    border: 1px solid #dce1ea;
+    border-radius: 7px;
+}
+
+
+/* Instrument List */
+
+.instrument-list {
+    max-height: 310px;
+    overflow-y: auto;
+}
+
+.instrument-category {
+    padding: 10px 7px 6px;
+
+    color: #435db5;
+
+    font-size: 11px;
+    font-weight: 800;
+
+    border-bottom: 1px solid #e7eaf0;
+
+    margin-bottom: 5px;
+}
+
+.instrument-option {
+    display: block;
+
+    width: 100%;
+
+    padding: 8px 9px;
+
+    background: #ffffff;
+
+    color: #202938;
+
+    font-size: 12px;
+    font-weight: 500;
+
+    text-align: left;
+
+    border-radius: 6px;
+}
+
+.instrument-option:hover {
+    background: #edf2ff;
+    color: #344b9b;
+}
+
+.dropdown-status {
+    padding: 10px;
+    font-size: 11px;
+    color: #778195;
+}
+
+.instrument-error {
+    margin-top: 12px;
+    color: #a12b2b;
+    font-size: 11px;
+    line-height: 1.5;
+}
+
+
+/* ==========================================
+   MAIN MARKET WORKSPACE
+========================================== */
+
+.market-workspace {
+    min-width: 0;
+
+    background: #ffffff;
+
+    border: 1px solid #e7eaf0;
+    border-radius: 12px;
+
+    padding: 22px;
+}
+
+.workspace-placeholder {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+
+    min-height: 470px;
+
+    text-align: center;
+}
+
+.workspace-placeholder h2 {
+    font-size: 23px;
+    color: #344b9b;
+}
+
+.workspace-placeholder p {
+    color: #778195;
+    font-size: 13px;
+    line-height: 1.6;
+}
+
+
+/* ==========================================
+   SELECTED INSTRUMENT
+========================================== */
+
+.instrument-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+
+    padding-bottom: 18px;
+
+    border-bottom: 1px solid #e7eaf0;
+}
+
+.instrument-header h2 {
+    margin: 10px 0;
+    font-size: 25px;
+}
+
+.instrument-details {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 15px;
+
+    color: #778195;
+    font-size: 11px;
+}
+
+
+/* ==========================================
+   MARKET CONTENT AREA
+========================================== */
+
+.market-content {
+    margin-top: 20px;
+
+    min-height: 380px;
+
+    padding: 20px;
+
+    background: #f8f9fc;
+    border-radius: 9px;
+}
+
+.market-content h3 {
+    margin-top: 0;
+    font-size: 16px;
+}
+
+.market-content p {
+    color: #778195;
+    font-size: 13px;
+}
+
+
+/* ==========================================
+   RESPONSIVE DESIGN
+========================================== */
+
+@media (max-width: 700px) {
+
+    .page {
+        width: calc(100% - 20px);
+        padding: 12px 0;
+    }
+
+    .dashboard-top-panel {
+        padding: 12px;
+        min-height: 75px;
+    }
+
+    .trading-layout {
+        grid-template-columns: 1fr;
+    }
+
+    .stock-sidebar {
+        min-height: auto;
+    }
+
+    .dropdown-menu {
+        min-width: 100%;
+    }
+
+    .market-workspace {
+        min-height: 350px;
+    }
+
+    .workspace-placeholder {
+        min-height: 300px;
+    }
+
+}
+
+@media (max-width: 420px) {
+
+    .dashboard-top-panel {
+        gap: 8px;
+    }
+
+    .panel-heading {
+        font-size: 12px;
+    }
+
+    .top-actions {
+        gap: 7px;
+    }
+
+    .session-box {
+        min-width: 82px;
+        padding: 6px;
+    }
+
+    .countdown {
+        font-size: 16px;
+    }
+
+    .logout {
+        padding: 10px;
+        font-size: 11px;
+    }
+
+}
+
+/* =========================================
+   SEPARATE FIVE MAJOR INDICES CATEGORY
+========================================= */
+
+.indices-category-option {
+
+    width: 100%;
+    padding: 13px 12px;
+    margin-bottom: 12px;
+
+    background: #e9f8ed;
+    color: #16803c;
+
+    border: 1px solid #22a447;
+    border-left: 4px solid #22a447;
+
+    border-radius: 6px;
+
+    font-size: 14px;
+    font-weight: 800;
+
+    text-align: left;
+
+    cursor: pointer;
+
+}
+
+.indices-category-option:hover {
+
+    background: #d5f2dd;
+    color: #0c692e;
+
+}
+
+
+/* =========================================
+   MAJOR INDICES HEADING
+========================================= */
+
+.major-indices-heading {
+
+    color: #16803c !important;
+    font-weight: 800;
+
+    background: #e9f8ed;
+
+    padding: 10px;
+
+    border-left: 4px solid #22a447;
+
+}
+
+
+/* =========================================
+   FIVE MAJOR INDEX OPTIONS
+========================================= */
+
+.instrument-option.highlighted-index {
+
+    color: #16803c;
+
+    background: #e9f8ed;
+
+    border-left: 3px solid #22a447;
+
+    font-weight: 800;
+
+}
+
+.instrument-option.highlighted-index:hover {
+
+    background: #d5f2dd;
+
+    color: #0c692e;
+
+}
+
+.instrument-option.highlighted-index
+.instrument-option-details {
+
+    color: #26834a;
+
+}
+
+
+/* =========================================
+   BACK BUTTON
+========================================= */
+
+.indices-back-option {
+
+    width: 100%;
+
+    padding: 10px;
+
+    margin-top: 12px;
+
+    background: #f5f5f5;
+
+    border: 1px solid #dddddd;
+
+    border-radius: 6px;
+
+    cursor: pointer;
+
+    color: #333333;
+
+    font-size: 12px;
+
+}
+
+.indices-back-option:hover {
+
+    background: #eeeeee;
+
+}
+
