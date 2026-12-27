@@ -1,0 +1,133 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>{{ instrument_name }} - Full Chart</title>
+
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+    <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background: #ffffff;
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+        }
+
+        .chart-header {
+            height: 48px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 0 16px;
+            border-bottom: 1px solid #ddd;
+        }
+
+        #chart {
+            width: 100%;
+            height: calc(100vh - 48px);
+        }
+
+        .title {
+            font-size: 16px;
+            font-weight: bold;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div class="chart-header">
+        <div class="title">{{ instrument_name }}</div>
+        <button onclick="window.close()">Close Chart</button>
+    </div>
+
+    <div id="chart"></div>
+
+    <script>
+        const chartElement = document.getElementById("chart");
+
+        const chart = LightweightCharts.createChart(chartElement, {
+            width: chartElement.clientWidth,
+            height: chartElement.clientHeight,
+            layout: {
+                background: { color: "#ffffff" },
+                textColor: "#333333"
+            },
+            grid: {
+                vertLines: { color: "#eeeeee" },
+                horzLines: { color: "#eeeeee" }
+            },
+            rightPriceScale: {
+                visible: true
+            },
+            timeScale: {
+                timeVisible: true,
+                secondsVisible: false
+            }
+        });
+
+        const candleSeries = chart.addCandlestickSeries();
+
+        new ResizeObserver(() => {
+            chart.applyOptions({
+                width: chartElement.clientWidth,
+                height: chartElement.clientHeight
+            });
+        }).observe(chartElement);
+
+async function loadChart() {
+
+    const params = new URLSearchParams({
+        security_id: "{{ security_id }}",
+        exchange_segment: "{{ exchange_segment }}",
+        interval: "1"
+    });
+
+    try {
+
+        console.log("Loading chart:", params.toString());
+
+        const response = await fetch(
+            `/api/chart/history?${params.toString()}`
+        );
+
+        const result = await response.json();
+
+        console.log("Historical chart response:", result);
+
+        if (!response.ok) {
+            console.error("Chart API Error:", result);
+            return;
+        }
+
+        if (!result.candles || result.candles.length === 0) {
+            console.warn("No historical candles received.");
+            return;
+        }
+
+        candleSeries.setData(result.candles);
+
+        chart.timeScale().fitContent();
+
+        console.log("Chart loaded successfully.");
+
+    } catch (error) {
+
+        console.error("Chart loading failed:", error);
+
+    }
+}
+
+loadChart();
+    </script>
+
+</body>
+</html>
