@@ -2,10 +2,14 @@ import csv
 import io
 import os
 import time
+import logging
+
+from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Lock
 
 import requests
+from dotenv import load_dotenv
 
 from flask import (
     Flask,
@@ -18,15 +22,28 @@ from flask import (
     url_for
 )
 
+from flask_socketio import SocketIO, emit
+
 from werkzeug.security import (
     generate_password_hash,
     check_password_hash
 )
 
+from dhanhq import DhanContext, dhanhq, MarketFeed
 
-# --------------------------------------------------
+
+# ==================================================
+# ENVIRONMENT CONFIGURATION
+# ==================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+load_dotenv(BASE_DIR / ".env")
+
+
+# ==================================================
 # FLASK CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 app = Flask(__name__)
 
@@ -34,18 +51,33 @@ app.secret_key = os.environ.get("SECRET_KEY")
 
 if not app.secret_key:
     raise RuntimeError(
-        "Please configure SECRET_KEY environment variable."
+        "Please configure SECRET_KEY in your .env file."
     )
 
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
 app.config["SESSION_COOKIE_SECURE"] = (
     os.environ.get("COOKIE_SECURE", "false").lower() == "true"
 )
 
 SESSION_TIMEOUT = 30 * 60
 
-BASE_DIR = Path(__file__).resolve().parent
+socketio = SocketIO(
+    app,
+    async_mode="threading",
+    cors_allowed_origins=[]
+)
+
+logging.basicConfig(level=logging.INFO)
+
+app.logger.setLevel(logging.INFO)
+
+
+# ==================================================
+# FILE CONFIGURATION
+# ==================================================
+
 USER_FILE = BASE_DIR / "users.txt"
 
 DHAN_INSTRUMENT_URL = (
@@ -54,16 +86,71 @@ DHAN_INSTRUMENT_URL = (
 
 file_lock = Lock()
 instrument_lock = Lock()
+feed_lock = Lock()
+
+
+# ==================================================
+# DHAN API CONFIGURATION
+# ==================================================
+
+DHAN_CLIENT_ID = os.environ.get("DHAN_CLIENT_ID", "").strip()
+
+DHAN_ACCESS_TOKEN = os.environ.get(
+    "DHAN_ACCESS_TOKEN", ""
+).strip()
+
+dhan_context = None
+dhan_client = None
+
+if DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN:
+
+    try:
+
+        dhan_context = DhanContext(
+            DHAN_CLIENT_ID,
+            DHAN_ACCESS_TOKEN
+        )
+
+        dhan_client = dhanhq(dhan_context)
+
+        app.logger.info("Dhan API client initialized.")
+
+    except Exception:
+
+        app.logger.exception(
+            "Unable to initialize Dhan API client."
+        )
+
+else:
+
+    app.logger.warning(
+        "Dhan credentials are missing from .env."
+    )
+
+
+# ==================================================
+# INSTRUMENT CACHE
+# ==================================================
 
 instrument_cache = {
     "data": None,
     "last_updated": 0
 }
 
+INSTRUMENT_CACHE_SECONDS = 21600
 
-# --------------------------------------------------
+
+# ==================================================
+# LIVE MARKET FEED GLOBALS
+# ==================================================
+
+market_feed = None
+active_feed_key = None
+
+
+# ==================================================
 # USER MANAGEMENT
-# --------------------------------------------------
+# ==================================================
 
 def find_user(username):
 
@@ -71,6 +158,7 @@ def find_user(username):
         return None
 
     with file_lock:
+
         with USER_FILE.open(
             "r",
             newline="",
@@ -147,9 +235,9 @@ def create_user(full_name, email, username, password):
     return True
 
 
-# --------------------------------------------------
-# SESSION TIMEOUT MANAGEMENT
-# --------------------------------------------------
+# ==================================================
+# SESSION TIMEOUT
+# ==================================================
 
 @app.before_request
 def check_session_timeout():
@@ -174,9 +262,9 @@ def check_session_timeout():
                 return redirect(url_for("login"))
 
 
-# --------------------------------------------------
-# LOGIN PAGE
-# --------------------------------------------------
+# ==================================================
+# LOGIN
+# ==================================================
 
 @app.route("/", methods=["GET", "POST"])
 def login():
@@ -215,9 +303,9 @@ def login():
     return render_template("login.html")
 
 
-# --------------------------------------------------
-# CREATE USER PAGE
-# --------------------------------------------------
+# ==================================================
+# REGISTRATION
+# ==================================================
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
@@ -245,7 +333,10 @@ def register():
             password
         ]):
 
-            flash("Please complete all fields.", "error")
+            flash(
+                "Please complete all fields.",
+                "error"
+            )
 
         elif len(username) < 3:
 
@@ -285,28 +376,32 @@ def register():
     return render_template("register.html")
 
 
-# --------------------------------------------------
+# ==================================================
 # DHAN INSTRUMENT MASTER
-# --------------------------------------------------
+# ==================================================
 
 def get_dhan_instruments():
 
-    # Cache for 6 hours
+    current_time = time.time()
 
     if (
         instrument_cache["data"] is not None
-        and time.time() - instrument_cache["last_updated"] < 21600
+        and current_time - instrument_cache["last_updated"]
+        < INSTRUMENT_CACHE_SECONDS
     ):
 
         return instrument_cache["data"]
 
     with instrument_lock:
 
-        # Recheck after acquiring lock
+        current_time = time.time()
+
         if (
             instrument_cache["data"] is not None
-            and time.time() - instrument_cache["last_updated"] < 21600
+            and current_time - instrument_cache["last_updated"]
+            < INSTRUMENT_CACHE_SECONDS
         ):
+
             return instrument_cache["data"]
 
         response = requests.get(
@@ -321,10 +416,10 @@ def get_dhan_instruments():
         )
 
         instruments = []
+        seen_instruments = set()
 
         for raw_row in reader:
 
-            # Dhan CSV headers can contain leading spaces.
             row = {
                 key.strip(): (value or "").strip()
                 for key, value in raw_row.items()
@@ -339,7 +434,7 @@ def get_dhan_instruments():
                 "SEM_SEGMENT", ""
             ).upper()
 
-            instrument_type = row.get(
+            instrument_name = row.get(
                 "SEM_INSTRUMENT_NAME", ""
             ).upper()
 
@@ -360,38 +455,87 @@ def get_dhan_instruments():
             if not security_id or not symbol:
                 continue
 
-            # NSE CASH EQUITY STOCKS
+            item = None
+
+            # --------------------------------------
+            # NSE EQUITY
+            # --------------------------------------
+
             if (
                 exchange == "NSE"
                 and segment == "E"
-                and instrument_type == "EQUITY"
+                and instrument_name == "EQUITY"
             ):
 
-                instruments.append({
-
+                item = {
                     "name": display_name,
                     "symbol": symbol,
                     "security_id": security_id,
+                    "exchange": "NSE",
                     "exchange_segment": "NSE_EQ",
-                    "category": "NSE Stocks"
+                    "category": "NSE Stocks",
+                    "instrument_type": "EQUITY"
+                }
 
-                })
+            # --------------------------------------
+            # BSE EQUITY
+            # --------------------------------------
 
-            # NSE INDICES
             elif (
-                exchange in ("NSE", "IDX")
+                exchange == "BSE"
+                and segment == "E"
+                and instrument_name == "EQUITY"
+            ):
+
+                item = {
+                    "name": display_name,
+                    "symbol": symbol,
+                    "security_id": security_id,
+                    "exchange": "BSE",
+                    "exchange_segment": "BSE_EQ",
+                    "category": "BSE Stocks",
+                    "instrument_type": "EQUITY"
+                }
+
+            # --------------------------------------
+            # NSE / BSE INDICES
+            # --------------------------------------
+
+            elif (
+                exchange in ("NSE", "BSE", "IDX")
                 and segment == "I"
             ):
 
-                instruments.append({
+                index_category = (
+                    "BSE Indices"
+                    if exchange == "BSE"
+                    else "NSE Indices"
+                )
 
+                item = {
                     "name": display_name,
                     "symbol": symbol,
                     "security_id": security_id,
+                    "exchange": exchange,
                     "exchange_segment": "IDX_I",
-                    "category": "NSE Indices"
+                    "category": index_category,
+                    "instrument_type": "INDEX"
+                }
 
-                })
+            if item is None:
+                continue
+
+            unique_key = (
+                item["exchange_segment"],
+                item["security_id"]
+            )
+
+            if unique_key in seen_instruments:
+                continue
+
+            seen_instruments.add(unique_key)
+
+            instruments.append(item)
 
         instruments.sort(
             key=lambda item: (
@@ -403,12 +547,37 @@ def get_dhan_instruments():
         instrument_cache["data"] = instruments
         instrument_cache["last_updated"] = time.time()
 
+        app.logger.info(
+            "Loaded %s Dhan instruments.",
+            len(instruments)
+        )
+
         return instruments
 
 
-# --------------------------------------------------
+# ==================================================
+# FIND VALID INSTRUMENT
+# ==================================================
+
+def find_instrument(security_id, exchange_segment):
+
+    instruments = get_dhan_instruments()
+
+    for item in instruments:
+
+        if (
+            str(item["security_id"]) == str(security_id)
+            and item["exchange_segment"] == exchange_segment
+        ):
+
+            return item
+
+    return None
+
+
+# ==================================================
 # INSTRUMENT API
-# --------------------------------------------------
+# ==================================================
 
 @app.route("/api/instruments")
 def api_instruments():
@@ -421,35 +590,563 @@ def api_instruments():
 
     try:
 
-        instruments = get_dhan_instruments()
-
-        return jsonify(instruments)
+        return jsonify(get_dhan_instruments())
 
     except requests.RequestException:
 
         app.logger.exception(
-            "Unable to download Dhan instrument master"
+            "Unable to download Dhan instrument master."
         )
 
         return jsonify({
             "error": "Unable to fetch Dhan instruments."
         }), 502
 
-    except (KeyError, csv.Error):
+    except Exception:
 
         app.logger.exception(
-            "Unable to parse Dhan instrument master"
+            "Unable to process Dhan instrument master."
         )
 
         return jsonify({
-            "error": "Invalid instrument master format."
+            "error": "Unable to process instrument master."
         }), 502
 
 
-# --------------------------------------------------
-# HOME DASHBOARD
-# --------------------------------------------------
+# ==================================================
+# HISTORICAL CANDLE DATA
+# ==================================================
 
+@app.route("/api/chart/history")
+def chart_history():
+
+    if not session.get("username"):
+
+        return jsonify({
+            "error": "Unauthorized"
+        }), 401
+
+    if dhan_client is None:
+
+        return jsonify({
+            "error": "Dhan API credentials are not configured."
+        }), 503
+
+    security_id = request.args.get(
+        "security_id", ""
+    ).strip()
+
+    exchange_segment = request.args.get(
+        "exchange_segment", ""
+    ).strip()
+
+    try:
+
+        interval = int(
+            request.args.get("interval", "5")
+        )
+
+    except ValueError:
+
+        return jsonify({
+            "error": "Invalid chart interval."
+        }), 400
+
+    if interval not in (1, 5, 15, 25, 60):
+
+        return jsonify({
+            "error": "Supported intervals are 1, 5, 15, 25 and 60 minutes."
+        }), 400
+
+    if exchange_segment not in (
+        "NSE_EQ",
+        "BSE_EQ",
+        "IDX_I"
+    ):
+
+        return jsonify({
+            "error": "Unsupported exchange segment."
+        }), 400
+
+    if not security_id:
+
+        return jsonify({
+            "error": "Security ID is required."
+        }), 400
+
+    try:
+
+        instrument = find_instrument(
+            security_id,
+            exchange_segment
+        )
+
+        if instrument is None:
+
+            return jsonify({
+                "error": "Instrument not found in Dhan instrument master."
+            }), 404
+
+        to_date = datetime.now().date()
+
+        # Dhan intraday endpoint provides recent trading-day candles.
+        from_date = to_date - timedelta(days=5)
+
+        response = dhan_client.intraday_minute_data(
+            security_id=security_id,
+            exchange_segment=exchange_segment,
+            instrument_type=instrument["instrument_type"],
+            from_date=from_date.strftime("%Y-%m-%d"),
+            to_date=to_date.strftime("%Y-%m-%d"),
+            interval=interval,
+            oi=False
+        )
+
+        if not isinstance(response, dict):
+
+            return jsonify({
+                "error": "Unexpected response from Dhan historical API."
+            }), 502
+
+        if str(response.get("status", "")).lower() not in (
+            "success",
+            "ok"
+        ):
+
+            app.logger.error(
+                "Dhan historical API response: %s",
+                response
+            )
+
+            return jsonify({
+                "error": (
+                    response.get("remarks")
+                    or response.get("message")
+                    or "Dhan historical data request failed."
+                )
+            }), 502
+
+        data = response.get("data") or {}
+
+        timestamps = (
+            data.get("timestamp")
+            or data.get("time")
+            or []
+        )
+
+        opens = data.get("open") or []
+        highs = data.get("high") or []
+        lows = data.get("low") or []
+        closes = data.get("close") or []
+        volumes = data.get("volume") or []
+
+        candles = []
+
+        total = min(
+            len(timestamps),
+            len(opens),
+            len(highs),
+            len(lows),
+            len(closes)
+        )
+
+        for index in range(total):
+
+            try:
+
+                timestamp = timestamps[index]
+
+                if isinstance(timestamp, str):
+
+                    if timestamp.isdigit():
+
+                        timestamp = int(timestamp)
+
+                    else:
+
+                        parsed = datetime.fromisoformat(
+                            timestamp.replace("Z", "+00:00")
+                        )
+
+                        timestamp = int(parsed.timestamp())
+
+                timestamp = int(timestamp)
+
+                if timestamp > 1000000000000:
+                    timestamp = timestamp // 1000
+
+                candle = {
+                    "time": timestamp,
+                    "open": float(opens[index]),
+                    "high": float(highs[index]),
+                    "low": float(lows[index]),
+                    "close": float(closes[index])
+                }
+
+                if index < len(volumes):
+
+                    candle["volume"] = float(
+                        volumes[index] or 0
+                    )
+
+                candles.append(candle)
+
+            except (ValueError, TypeError, OverflowError):
+
+                continue
+
+        candles.sort(
+            key=lambda candle: candle["time"]
+        )
+
+        return jsonify({
+            "candles": candles,
+            "interval": interval,
+            "security_id": security_id,
+            "exchange_segment": exchange_segment
+        })
+
+    except Exception:
+
+        app.logger.exception(
+            "Historical chart data request failed."
+        )
+
+        return jsonify({
+            "error": "Unable to load historical chart data from Dhan."
+        }), 502
+
+
+# ==================================================
+# LIVE FEED EXCHANGE MAPPING
+# ==================================================
+
+def get_feed_exchange(exchange_segment):
+
+    if exchange_segment == "NSE_EQ":
+        return MarketFeed.NSE
+
+    if exchange_segment == "BSE_EQ":
+        return MarketFeed.BSE
+
+    if exchange_segment == "IDX_I":
+        return MarketFeed.IDX
+
+    raise ValueError(
+        "Unsupported exchange segment for live feed."
+    )
+
+
+# ==================================================
+# LIVE FEED CALLBACKS
+# ==================================================
+
+def handle_market_message(feed_key, instance, message):
+
+    if not message:
+        return
+
+    messages = message if isinstance(message, list) else [message]
+
+    for item in messages:
+
+        if not isinstance(item, dict):
+            continue
+
+        with feed_lock:
+
+            current_key = active_feed_key
+
+        if current_key != feed_key:
+            continue
+
+        ltp = (
+            item.get("LTP")
+            or item.get("ltp")
+            or item.get("LastTradedPrice")
+            or item.get("last_traded_price")
+        )
+
+        if ltp is None:
+            continue
+
+        try:
+
+            ltp = float(ltp)
+
+        except (ValueError, TypeError):
+            continue
+
+        socketio.emit(
+            "market_tick",
+            {
+                "security_id": feed_key[0],
+                "exchange_segment": feed_key[1],
+                "ltp": ltp,
+                "timestamp": int(time.time())
+            }
+        )
+
+
+def handle_market_error(feed_key, instance, error):
+
+    app.logger.error(
+        "Dhan MarketFeed error: %s",
+        error
+    )
+
+    with feed_lock:
+        current_key = active_feed_key
+
+    if current_key == feed_key:
+
+        socketio.emit(
+            "feed_status",
+            {
+                "status": "error",
+                "message": str(error)
+            }
+        )
+
+
+def handle_market_connect(feed_key, instance):
+
+    with feed_lock:
+        current_key = active_feed_key
+
+    if current_key == feed_key:
+
+        socketio.emit(
+            "feed_status",
+            {
+                "status": "connected",
+                "message": "Connected to Dhan live feed."
+            }
+        )
+
+
+def handle_market_close(feed_key, instance):
+
+    with feed_lock:
+        current_key = active_feed_key
+
+    if current_key == feed_key:
+
+        socketio.emit(
+            "feed_status",
+            {
+                "status": "disconnected",
+                "message": "Dhan live feed disconnected."
+            }
+        )
+
+
+# ==================================================
+# START / REPLACE LIVE MARKET FEED
+# ==================================================
+
+def start_market_feed(instrument):
+
+    global market_feed
+    global active_feed_key
+
+    if dhan_context is None:
+
+        socketio.emit(
+            "feed_status",
+            {
+                "status": "error",
+                "message": "Dhan credentials are missing."
+            }
+        )
+
+        return
+
+    security_id = str(instrument["security_id"])
+
+    exchange_segment = instrument["exchange_segment"]
+
+    feed_exchange = get_feed_exchange(exchange_segment)
+
+    feed_key = (
+        security_id,
+        exchange_segment
+    )
+
+    old_feed = None
+
+    with feed_lock:
+
+        if active_feed_key == feed_key and market_feed is not None:
+            return
+
+        old_feed = market_feed
+
+        market_feed = None
+        active_feed_key = feed_key
+
+    # Close the previous subscription before starting another one.
+
+    if old_feed is not None:
+
+        try:
+
+            old_feed.close_connection()
+
+        except Exception:
+
+            app.logger.exception(
+                "Unable to close previous Dhan feed."
+            )
+
+    socketio.emit(
+        "feed_status",
+        {
+            "status": "connecting",
+            "message": "Connecting to Dhan live feed..."
+        }
+    )
+
+    try:
+
+        instruments = [
+            (
+                feed_exchange,
+                security_id,
+                MarketFeed.Ticker
+            )
+        ]
+
+        feed = MarketFeed(
+            dhan_context,
+            instruments,
+            version="v2",
+            on_connect=lambda instance: handle_market_connect(
+                feed_key,
+                instance
+            ),
+            on_message=lambda instance, message: handle_market_message(
+                feed_key,
+                instance,
+                message
+            ),
+            on_close=lambda instance: handle_market_close(
+                feed_key,
+                instance
+            ),
+            on_error=lambda instance, error: handle_market_error(
+                feed_key,
+                instance,
+                error
+            )
+        )
+
+        with feed_lock:
+
+            if active_feed_key != feed_key:
+                return
+
+            market_feed = feed
+
+        feed.start()
+
+    except Exception as error:
+
+        app.logger.exception(
+            "Unable to start Dhan live feed."
+        )
+
+        socketio.emit(
+            "feed_status",
+            {
+                "status": "error",
+                "message": str(error)
+            }
+        )
+
+
+# ==================================================
+# SOCKET.IO CONNECTION
+# ==================================================
+
+@socketio.on("connect")
+def socket_connect(auth=None):
+
+    if not session.get("username"):
+        return False
+
+    emit(
+        "feed_status",
+        {
+            "status": "connected",
+            "message": "Dashboard connected."
+        }
+    )
+
+
+# ==================================================
+# SOCKET.IO INSTRUMENT SELECTION
+# ==================================================
+
+@socketio.on("select_instrument")
+def socket_select_instrument(payload):
+
+    if not session.get("username"):
+        return
+
+    if not isinstance(payload, dict):
+        return
+
+    security_id = str(
+        payload.get("security_id", "")
+    ).strip()
+
+    exchange_segment = str(
+        payload.get("exchange_segment", "")
+    ).strip()
+
+    if not security_id or not exchange_segment:
+        return
+
+    try:
+
+        instrument = find_instrument(
+            security_id,
+            exchange_segment
+        )
+
+        if instrument is None:
+
+            emit(
+                "feed_status",
+                {
+                    "status": "error",
+                    "message": "Selected instrument is not valid."
+                }
+            )
+
+            return
+
+        start_market_feed(instrument)
+
+    except Exception:
+
+        app.logger.exception(
+            "Unable to select live instrument."
+        )
+
+        emit(
+            "feed_status",
+            {
+                "status": "error",
+                "message": "Unable to subscribe to selected instrument."
+            }
+        )
+
+    
+# ==================================================
+# HOME DASHBOARD
+# ==================================================
 
 @app.route("/home")
 def home():
@@ -457,7 +1154,8 @@ def home():
     if not session.get("username"):
         return redirect(url_for("login"))
 
-    # Restart session timeout whenever Home page is loaded/refreshed
+    # Restart session timer whenever Home is loaded/refreshed.
+
     session["login_time"] = time.time()
 
     remaining = SESSION_TIMEOUT
@@ -468,10 +1166,9 @@ def home():
     )
 
 
-
-# --------------------------------------------------
+# ==================================================
 # LOGOUT
-# --------------------------------------------------
+# ==================================================
 
 @app.post("/logout")
 def logout():
@@ -486,14 +1183,59 @@ def logout():
     return redirect(url_for("login"))
 
 
-# --------------------------------------------------
+# ======================================================
+# FULL SCREEN CHART
+# ======================================================
+
+@app.route("/chart/full", methods=["GET"])
+def full_chart():
+
+    if not session.get("username"):
+        return redirect(url_for("login"))
+
+    security_id = request.args.get("security_id", "").strip()
+    exchange_segment = request.args.get("exchange_segment", "").strip()
+
+    if not security_id or not exchange_segment:
+        return "Invalid instrument selection.", 400
+
+    try:
+        instrument = find_instrument(security_id, exchange_segment)
+
+        if instrument is None:
+            return "Instrument not found.", 404
+
+        return render_template(
+            "full_chart.html",
+            instrument=instrument,
+            instrument_name=security_id,
+            security_id=security_id,
+            exchange_segment=exchange_segment
+        )
+
+    except Exception:
+        app.logger.exception("Full screen chart loading failed.")
+        return "Unable to load full screen chart.", 500
+
+
+# ==================================================
 # APPLICATION START
-# --------------------------------------------------
+# ==================================================
+
+print("\n========== REGISTERED FLASK ROUTES ==========")
+print(app.url_map)
+print("=============================================\n")
+
+if __name__ == "__main__":
+    socketio.run(app, host="127.0.0.1", port=5000, debug=True, use_reloader=False)
 
 if __name__ == "__main__":
 
-    app.run(
+    socketio.run(
+        app,
         host="127.0.0.1",
         port=5000,
-        debug=True
+        debug=True,
+        use_reloader=False,
+        allow_unsafe_werkzeug=True
     )
