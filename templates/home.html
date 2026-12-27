@@ -1,1 +1,691 @@
 
+
+{% extends "base.html" %}
+
+{% block title %}Trading Dashboard{% endblock %}
+
+{% block content %}
+
+<section class="dashboard-top-panel">
+
+    <div class="panel-heading">
+        Auto Charting
+    </div>
+
+    <div class="top-actions">
+
+        <div class="session-box">
+            <span class="timer-label">SESSION TIME</span>
+            <span id="countdown" class="countdown">30:00</span>
+        </div>
+
+        <form method="POST" action="{{ url_for('logout') }}">
+            <button class="logout" type="submit">Logout</button>
+        </form>
+
+    </div>
+
+</section>
+
+
+<div class="trading-layout">
+
+    <!-- LEFT SIDEBAR -->
+
+    <aside class="stock-sidebar">
+
+        <h3>Select Stock</h3>
+
+        <div class="dropdown-container">
+
+            <button
+                type="button"
+                id="dropdown-toggle"
+                class="dropdown-toggle">
+
+                <span id="dropdown-label">
+                    Select Stock / Index
+                </span>
+
+                <span class="dropdown-arrow">▼</span>
+
+            </button>
+
+            <div id="dropdown-menu" class="dropdown-menu" hidden>
+
+                <input
+                    type="text"
+                    id="stock-search"
+                    placeholder="Search Security ID, Symbol or Name..."
+                    autocomplete="off"
+                >
+
+                <div class="search-hint">
+                    Search by Security ID, Symbol or Name
+                </div>
+
+                <div id="instrument-list" class="instrument-list">
+
+                    <p class="dropdown-status">
+                        Loading instruments...
+                    </p>
+
+                </div>
+
+            </div>
+
+        </div>
+
+        <div id="instrument-error" class="instrument-error" hidden></div>
+
+    </aside>
+
+
+    <!-- MAIN WORKSPACE -->
+
+    <main class="market-workspace">
+
+        <div id="workspace-placeholder" class="workspace-placeholder">
+
+            <h2>Trading Workspace</h2>
+
+            <p>
+                Select a stock or index from the left sidebar
+                to load its market information.
+            </p>
+
+        </div>
+
+
+        <div id="selected-instrument" hidden>
+
+            <div class="instrument-header">
+
+                <div>
+
+                    <div class="eyebrow">
+                        SELECTED INSTRUMENT
+                    </div>
+
+                    <h2 id="selected-name"></h2>
+
+                    <div class="instrument-details">
+
+                        <span id="selected-symbol"></span>
+                        <span id="selected-security"></span>
+                        <span id="selected-segment"></span>
+
+                    </div>
+
+                </div>
+
+            </div>
+
+
+            <div class="market-content">
+
+                <h3>Market Workspace</h3>
+
+                <p>
+                    Market data and charts will be integrated here.
+                </p>
+
+            </div>
+
+        </div>
+
+    </main>
+
+</div>
+
+
+<!-- AUTOMATIC LOGOUT FORM -->
+
+<form
+    id="auto-logout"
+    method="POST"
+    action="{{ url_for('logout') }}"
+    hidden>
+</form>
+
+{% endblock %}
+
+
+{% block scripts %}
+
+<script>
+
+// =====================================================
+// SESSION COUNTDOWN
+// =====================================================
+
+const initialSessionRemaining = Number("{{ remaining|int }}");
+let sessionRemaining = Number.isFinite(initialSessionRemaining)
+    ? initialSessionRemaining
+    : 1800;
+
+const countdownDisplay = document.getElementById("countdown");
+
+let countdownInterval = null;
+
+function renderTimer() {
+
+    if (!countdownDisplay) return;
+
+    const minutes = Math.floor(sessionRemaining / 60);
+
+    const seconds = sessionRemaining % 60;
+
+    countdownDisplay.textContent =
+        String(minutes).padStart(2, "0") +
+        ":" +
+        String(seconds).padStart(2, "0");
+
+    if (sessionRemaining <= 0) {
+
+        clearInterval(countdownInterval);
+
+        document.getElementById("auto-logout").submit();
+
+        return;
+
+    }
+
+    sessionRemaining--;
+
+}
+
+renderTimer();
+
+countdownInterval = setInterval(renderTimer, 1000);
+
+
+// =====================================================
+// DHAN INSTRUMENT SELECTION
+// =====================================================
+
+const dropdownToggle = document.getElementById("dropdown-toggle");
+
+const dropdownMenu = document.getElementById("dropdown-menu");
+
+const dropdownLabel = document.getElementById("dropdown-label");
+
+const stockSearch = document.getElementById("stock-search");
+
+const instrumentList = document.getElementById("instrument-list");
+
+const instrumentError = document.getElementById("instrument-error");
+
+let instruments = [];
+
+
+// =====================================================
+// FIVE MAJOR INDICES
+// =====================================================
+
+const highlightedIndices = [
+    "NIFTY50",
+    "SENSEX",
+    "BANKNIFTY",
+    "FINNIFTY",
+    "MIDCPNIFTY"
+];
+
+
+// =====================================================
+// HELPER FUNCTIONS
+// =====================================================
+
+function getValue(value) {
+
+    return String(value ?? "").trim();
+
+}
+
+function normalizeInstrument(value) {
+
+    return getValue(value)
+        .toUpperCase()
+        .replace(/[\s_-]/g, "");
+
+}
+
+
+// =====================================================
+// IDENTIFY FIVE MAJOR INDICES
+// =====================================================
+
+function isHighlightedIndex(item) {
+
+    const symbol = normalizeInstrument(item.symbol);
+
+    const name = normalizeInstrument(item.name);
+
+    const aliases = {
+
+        "NIFTY50": [
+            "NIFTY50",
+            "NIFTY"
+        ],
+
+        "SENSEX": [
+            "SENSEX",
+            "BSESENSEX"
+        ],
+
+        "BANKNIFTY": [
+            "BANKNIFTY",
+            "NIFTYBANK"
+        ],
+
+        "FINNIFTY": [
+            "FINNIFTY",
+            "NIFTYFINANCIALSERVICES"
+        ],
+
+        "MIDCPNIFTY": [
+            "MIDCPNIFTY",
+            "NIFTYMIDCAP50",
+            "NIFTYMIDSELECT"
+        ]
+
+    };
+
+    return highlightedIndices.some(index => {
+
+        const possibleNames = aliases[index] || [index];
+
+        return (
+            possibleNames.includes(symbol) ||
+            possibleNames.includes(name)
+        );
+
+    });
+
+}
+
+
+// =====================================================
+// DROPDOWN OPEN / CLOSE
+// =====================================================
+
+dropdownToggle.addEventListener("click", function() {
+
+    dropdownMenu.hidden = !dropdownMenu.hidden;
+
+    if (!dropdownMenu.hidden) {
+
+        stockSearch.focus();
+
+        stockSearch.select();
+
+    }
+
+});
+
+
+document.addEventListener("click", function(event) {
+
+    if (!event.target.closest(".dropdown-container")) {
+
+        dropdownMenu.hidden = true;
+
+    }
+
+});
+
+
+// =====================================================
+// LOAD DHAN INSTRUMENTS
+// =====================================================
+
+async function loadInstruments() {
+
+    instrumentList.innerHTML = `
+        <p class="dropdown-status">
+            Loading instruments...
+        </p>
+    `;
+
+    instrumentError.hidden = true;
+
+    try {
+
+        const response = await fetch("/api/instruments");
+
+        if (!response.ok) {
+
+            throw new Error("Unable to fetch Dhan instruments");
+
+        }
+
+        const data = await response.json();
+
+        if (!Array.isArray(data)) {
+
+            throw new Error("Invalid instrument API response");
+
+        }
+
+        instruments = data;
+
+        console.log("Total instruments:", instruments.length);
+
+        console.log(
+            "Five major indices:",
+            instruments.filter(isHighlightedIndex)
+        );
+
+        renderInstruments(instruments);
+
+    }
+
+    catch(error) {
+
+        console.error(error);
+
+        instrumentError.hidden = false;
+
+        instrumentError.textContent =
+            "Unable to load instruments. Please refresh.";
+
+        instrumentList.innerHTML = "";
+
+    }
+
+}
+
+
+// =====================================================
+// RENDER INSTRUMENTS
+// =====================================================
+
+function renderInstruments(data) {
+
+    instrumentList.innerHTML = "";
+
+    // Separate green INDICES selection
+
+    const indicesOption = document.createElement("button");
+
+    indicesOption.type = "button";
+
+    indicesOption.className = "indices-category-option";
+
+    indicesOption.textContent = "INDICES ★";
+
+    indicesOption.addEventListener("click", function() {
+
+        renderMajorIndices(data);
+
+    });
+
+    instrumentList.appendChild(indicesOption);
+
+
+    // Normal stock and index categories
+
+    const categories = [
+        "NSE Stocks",
+        "NSE Indices",
+        "BSE Stocks",
+        "BSE Indices"
+    ];
+
+    categories.forEach(category => {
+
+        const items = data.filter(item => {
+
+            return (
+                getValue(item.category) === category &&
+                !isHighlightedIndex(item)
+            );
+
+        });
+
+        if (items.length === 0) return;
+
+        const heading = document.createElement("div");
+
+        heading.className = "instrument-category";
+
+        heading.textContent =
+            category + " (" + items.length + ")";
+
+        instrumentList.appendChild(heading);
+
+        items.forEach(item => {
+
+            createInstrumentOption(item);
+
+        });
+
+    });
+
+}
+
+
+// =====================================================
+// DISPLAY FIVE MAJOR INDICES
+// =====================================================
+
+function renderMajorIndices(data) {
+
+    instrumentList.innerHTML = "";
+
+    const heading = document.createElement("div");
+
+    heading.className =
+        "instrument-category major-indices-heading";
+
+    heading.textContent = "★ FIVE MAJOR INDICES";
+
+    instrumentList.appendChild(heading);
+
+    const majorIndices = data.filter(isHighlightedIndex);
+
+    if (majorIndices.length === 0) {
+
+        const empty = document.createElement("p");
+
+        empty.className = "dropdown-status";
+
+        empty.textContent =
+            "No major indices found in Dhan instrument master.";
+
+        instrumentList.appendChild(empty);
+
+    } else {
+
+        majorIndices.forEach(item => {
+
+            createInstrumentOption(item, true);
+
+        });
+
+    }
+
+    // Back to all categories
+
+    const backButton = document.createElement("button");
+
+    backButton.type = "button";
+
+    backButton.className = "indices-back-option";
+
+    backButton.textContent = "← Back to All Stocks / Indices";
+
+    backButton.addEventListener("click", function() {
+
+        renderInstruments(instruments);
+
+    });
+
+    instrumentList.appendChild(backButton);
+
+}
+
+
+// =====================================================
+// CREATE INSTRUMENT OPTION
+// =====================================================
+
+function createInstrumentOption(item, isMajorIndex = false) {
+
+    const option = document.createElement("button");
+
+    option.type = "button";
+
+    option.className = "instrument-option";
+
+    const securityId = getValue(item.security_id);
+
+    const symbol = getValue(item.symbol);
+
+    const name = getValue(item.name);
+
+    // Security ID first
+
+    option.textContent =
+        securityId + " - " + (name || symbol);
+
+    if (isMajorIndex || isHighlightedIndex(item)) {
+
+        option.classList.add("highlighted-index");
+
+    }
+
+    const details = document.createElement("span");
+
+    details.className = "instrument-option-details";
+
+    details.textContent =
+        "Symbol: " + symbol +
+        " | " + getValue(item.exchange_segment);
+
+    option.appendChild(details);
+
+    option.addEventListener("click", function() {
+
+        selectInstrument(item);
+
+    });
+
+    instrumentList.appendChild(option);
+
+}
+
+
+// =====================================================
+// SEARCH INSTRUMENTS
+// =====================================================
+
+stockSearch.addEventListener("input", function() {
+
+    const query = this.value.trim().toLowerCase();
+
+    if (!query) {
+
+        renderInstruments(instruments);
+
+        return;
+
+    }
+
+    const filtered = instruments.filter(item => {
+
+        const securityId =
+            getValue(item.security_id).toLowerCase();
+
+        const symbol =
+            getValue(item.symbol).toLowerCase();
+
+        const name =
+            getValue(item.name).toLowerCase();
+
+        const exchange =
+            getValue(item.exchange).toLowerCase();
+
+        const segment =
+            getValue(item.exchange_segment).toLowerCase();
+
+        const category =
+            getValue(item.category).toLowerCase();
+
+        return (
+            securityId.includes(query) ||
+            symbol.includes(query) ||
+            name.includes(query) ||
+            exchange.includes(query) ||
+            segment.includes(query) ||
+            category.includes(query)
+        );
+
+    });
+
+    renderInstruments(filtered);
+
+});
+
+
+// =====================================================
+// SELECT INSTRUMENT
+// =====================================================
+
+function selectInstrument(item) {
+
+    const securityId = getValue(item.security_id);
+
+    const symbol = getValue(item.symbol);
+
+    const name = getValue(item.name);
+
+    dropdownLabel.textContent =
+        securityId + " - " + (name || symbol);
+
+    dropdownMenu.hidden = true;
+
+    stockSearch.value = "";
+
+    document.getElementById(
+        "workspace-placeholder"
+    ).hidden = true;
+
+    const selected =
+        document.getElementById("selected-instrument");
+
+    selected.hidden = false;
+
+    document.getElementById(
+        "selected-name"
+    ).textContent = name || symbol;
+
+    document.getElementById(
+        "selected-symbol"
+    ).textContent = "Symbol: " + symbol;
+
+    document.getElementById(
+        "selected-security"
+    ).textContent = "Security ID: " + securityId;
+
+    document.getElementById(
+        "selected-segment"
+    ).textContent =
+        "Segment: " + getValue(item.exchange_segment);
+
+    window.selectedInstrument = item;
+
+    console.log("Selected Instrument:", item);
+
+}
+
+
+// =====================================================
+// START APPLICATION
+// =====================================================
+
+loadInstruments();
+
+</script>
+
+{% endblock %}
