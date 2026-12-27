@@ -1,10 +1,12 @@
-
-
 {% extends "base.html" %}
 
 {% block title %}Trading Dashboard{% endblock %}
 
 {% block content %}
+
+<!-- ================================================= -->
+<!-- TOP HEADER                                        -->
+<!-- ================================================= -->
 
 <section class="dashboard-top-panel">
 
@@ -28,9 +30,15 @@
 </section>
 
 
+<!-- ================================================= -->
+<!-- MAIN DASHBOARD                                    -->
+<!-- ================================================= -->
+
 <div class="trading-layout">
 
-    <!-- LEFT SIDEBAR -->
+    <!-- ============================================= -->
+    <!-- LEFT SIDEBAR                                  -->
+    <!-- ============================================= -->
 
     <aside class="stock-sidebar">
 
@@ -51,7 +59,11 @@
 
             </button>
 
-            <div id="dropdown-menu" class="dropdown-menu" hidden>
+
+            <div
+                id="dropdown-menu"
+                class="dropdown-menu"
+                hidden>
 
                 <input
                     type="text"
@@ -64,7 +76,9 @@
                     Search by Security ID, Symbol or Name
                 </div>
 
-                <div id="instrument-list" class="instrument-list">
+                <div
+                    id="instrument-list"
+                    class="instrument-list">
 
                     <p class="dropdown-status">
                         Loading instruments...
@@ -76,32 +90,58 @@
 
         </div>
 
-        <div id="instrument-error" class="instrument-error" hidden></div>
+        <div
+            id="instrument-error"
+            class="instrument-error"
+            hidden>
+        </div>
 
     </aside>
 
 
-    <!-- MAIN WORKSPACE -->
+    <!-- ============================================= -->
+    <!-- RIGHT MARKET WORKSPACE                        -->
+    <!-- ============================================= -->
 
     <main class="market-workspace">
 
-        <div id="workspace-placeholder" class="workspace-placeholder">
+
+        <!-- ========================================= -->
+        <!-- INITIAL PLACEHOLDER                      -->
+        <!-- ========================================= -->
+
+        <div
+            id="workspace-placeholder"
+            class="workspace-placeholder">
+
+            <div class="placeholder-icon">
+                📈
+            </div>
 
             <h2>Trading Workspace</h2>
 
             <p>
-                Select a stock or index from the left sidebar
-                to load its market information.
+                Select any stock or index from the left sidebar
+                to load its historical and live market chart.
             </p>
 
         </div>
 
 
+        <!-- ========================================= -->
+        <!-- SELECTED INSTRUMENT                      -->
+        <!-- ========================================= -->
+
         <div id="selected-instrument" hidden>
+
+
+            <!-- ===================================== -->
+            <!-- INSTRUMENT HEADER                    -->
+            <!-- ===================================== -->
 
             <div class="instrument-header">
 
-                <div>
+                <div class="instrument-title-area">
 
                     <div class="eyebrow">
                         SELECTED INSTRUMENT
@@ -112,7 +152,9 @@
                     <div class="instrument-details">
 
                         <span id="selected-symbol"></span>
+
                         <span id="selected-security"></span>
+
                         <span id="selected-segment"></span>
 
                     </div>
@@ -122,15 +164,165 @@
             </div>
 
 
-            <div class="market-content">
+            <!-- ===================================== -->
+            <!-- LIVE CHART PANEL                     -->
+            <!-- ===================================== -->
 
-                <h3>Market Workspace</h3>
+            <section class="chart-panel">
 
-                <p>
-                    Market data and charts will be integrated here.
-                </p>
 
-            </div>
+                <!-- CHART TOP BAR -->
+
+                <div class="chart-topbar">
+
+                    <div class="chart-heading">
+
+                        <div class="chart-instrument-name"
+                             id="chart-instrument-name">
+                            Select Instrument
+                        </div>
+
+                        <div
+                            class="chart-live-status"
+                            id="chart-live-status">
+
+                            <span
+                                class="status-dot"
+                                id="status-dot">
+                            </span>
+
+                            <span id="chart-status-text">
+                                Waiting for selection
+                            </span>
+
+                        </div>
+
+                    </div>
+
+
+                    <!-- LTP DISPLAY -->
+
+                    <div class="ltp-box">
+
+                        <span class="ltp-label">
+                            LIVE PRICE
+                        </span>
+
+                        <span
+                            id="live-ltp"
+                            class="live-ltp">
+                            --
+                        </span>
+
+                    </div>
+
+                </div>
+
+
+                <!-- ================================= -->
+                <!-- TIMEFRAME CONTROLS               -->
+                <!-- ================================= -->
+
+                <div class="chart-toolbar">
+
+                    <div class="timeframe-controls">
+
+                        <button
+                            type="button"
+                            class="timeframe-btn"
+                            data-interval="1">
+                            1m
+                        </button>
+
+                        <button
+                            type="button"
+                            class="timeframe-btn active"
+                            data-interval="5">
+                            5m
+                        </button>
+
+                        <button
+                            type="button"
+                            class="timeframe-btn"
+                            data-interval="15">
+                            15m
+                        </button>
+
+                        <button
+                            type="button"
+                            class="timeframe-btn"
+                            data-interval="25">
+                            25m
+                        </button>
+
+                        <button
+                            type="button"
+                            class="timeframe-btn"
+                            data-interval="60">
+                            1h
+                        </button>
+
+                    </div>
+
+                    <div class="chart-toolbar-actions">
+
+    <div class="chart-type-label">
+        CANDLESTICK
+    </div>
+
+    <button
+        type="button"
+        id="open-full-chart"
+        class="full-chart-btn">
+
+        ⛶ Full Screen Chart
+
+    </button>
+
+</div>
+
+                </div>
+
+
+                <!-- ================================= -->
+                <!-- CHART AREA                        -->
+                <!-- ================================= -->
+
+                <div class="chart-container">
+
+                    <div
+                        id="chart-loading"
+                        class="chart-loading">
+
+                        Loading chart data...
+
+                    </div>
+
+                    <div
+                        id="live-chart"
+                        class="live-chart">
+                    </div>
+
+                </div>
+
+
+                <!-- ================================= -->
+                <!-- CHART FOOTER                      -->
+                <!-- ================================= -->
+
+                <div class="chart-footer">
+
+                    <span>
+                        Data Provider: Dhan
+                    </span>
+
+                    <span id="chart-footer-status">
+                        Historical + Live Market Feed
+                    </span>
+
+                </div>
+
+            </section>
 
         </div>
 
@@ -139,7 +331,9 @@
 </div>
 
 
-<!-- AUTOMATIC LOGOUT FORM -->
+<!-- ================================================= -->
+<!-- AUTOMATIC LOGOUT                                  -->
+<!-- ================================================= -->
 
 <form
     id="auto-logout"
@@ -153,20 +347,39 @@
 
 {% block scripts %}
 
+
+<!-- ================================================= -->
+<!-- SOCKET.IO CLIENT                                  -->
+<!-- ================================================= -->
+
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+
+
+<!-- ================================================= -->
+<!-- LIGHTWEIGHT CHARTS                                -->
+<!-- ================================================= -->
+
+<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+
+
 <script>
+
 
 // =====================================================
 // SESSION COUNTDOWN
 // =====================================================
 
 const initialSessionRemaining = Number("{{ remaining|int }}");
+
 let sessionRemaining = Number.isFinite(initialSessionRemaining)
     ? initialSessionRemaining
     : 1800;
 
-const countdownDisplay = document.getElementById("countdown");
+const countdownDisplay =
+    document.getElementById("countdown");
 
 let countdownInterval = null;
+
 
 function renderTimer() {
 
@@ -195,26 +408,34 @@ function renderTimer() {
 
 }
 
+
 renderTimer();
 
 countdownInterval = setInterval(renderTimer, 1000);
 
 
 // =====================================================
-// DHAN INSTRUMENT SELECTION
+// DROPDOWN ELEMENTS
 // =====================================================
 
-const dropdownToggle = document.getElementById("dropdown-toggle");
+const dropdownToggle =
+    document.getElementById("dropdown-toggle");
 
-const dropdownMenu = document.getElementById("dropdown-menu");
+const dropdownMenu =
+    document.getElementById("dropdown-menu");
 
-const dropdownLabel = document.getElementById("dropdown-label");
+const dropdownLabel =
+    document.getElementById("dropdown-label");
 
-const stockSearch = document.getElementById("stock-search");
+const stockSearch =
+    document.getElementById("stock-search");
 
-const instrumentList = document.getElementById("instrument-list");
+const instrumentList =
+    document.getElementById("instrument-list");
 
-const instrumentError = document.getElementById("instrument-error");
+const instrumentError =
+    document.getElementById("instrument-error");
+
 
 let instruments = [];
 
@@ -224,11 +445,17 @@ let instruments = [];
 // =====================================================
 
 const highlightedIndices = [
+
     "NIFTY50",
+
     "SENSEX",
+
     "BANKNIFTY",
+
     "FINNIFTY",
+
     "MIDCPNIFTY"
+
 ];
 
 
@@ -241,6 +468,7 @@ function getValue(value) {
     return String(value ?? "").trim();
 
 }
+
 
 function normalizeInstrument(value) {
 
@@ -290,6 +518,7 @@ function isHighlightedIndex(item) {
         ]
 
     };
+
 
     return highlightedIndices.some(index => {
 
@@ -351,11 +580,18 @@ async function loadInstruments() {
 
     try {
 
-        const response = await fetch("/api/instruments");
+        const response = await fetch(
+            "/api/instruments",
+            { cache: "no-store" }
+        );
 
         if (!response.ok) {
 
-            throw new Error("Unable to fetch Dhan instruments");
+            const errorData = await response.json().catch(() => ({}));
+
+            throw new Error(
+                errorData.error || "Unable to fetch Dhan instruments."
+            );
 
         }
 
@@ -363,13 +599,16 @@ async function loadInstruments() {
 
         if (!Array.isArray(data)) {
 
-            throw new Error("Invalid instrument API response");
+            throw new Error("Invalid instrument API response.");
 
         }
 
         instruments = data;
 
-        console.log("Total instruments:", instruments.length);
+        console.log(
+            "Total Dhan instruments:",
+            instruments.length
+        );
 
         console.log(
             "Five major indices:",
@@ -386,8 +625,7 @@ async function loadInstruments() {
 
         instrumentError.hidden = false;
 
-        instrumentError.textContent =
-            "Unable to load instruments. Please refresh.";
+        instrumentError.textContent = error.message;
 
         instrumentList.innerHTML = "";
 
@@ -404,7 +642,8 @@ function renderInstruments(data) {
 
     instrumentList.innerHTML = "";
 
-    // Separate green INDICES selection
+
+    // INDICES CATEGORY BUTTON
 
     const indicesOption = document.createElement("button");
 
@@ -423,14 +662,20 @@ function renderInstruments(data) {
     instrumentList.appendChild(indicesOption);
 
 
-    // Normal stock and index categories
+    // NORMAL CATEGORIES
 
     const categories = [
+
         "NSE Stocks",
+
         "NSE Indices",
+
         "BSE Stocks",
+
         "BSE Indices"
+
     ];
+
 
     categories.forEach(category => {
 
@@ -445,6 +690,7 @@ function renderInstruments(data) {
 
         if (items.length === 0) return;
 
+
         const heading = document.createElement("div");
 
         heading.className = "instrument-category";
@@ -454,6 +700,7 @@ function renderInstruments(data) {
 
         instrumentList.appendChild(heading);
 
+
         items.forEach(item => {
 
             createInstrumentOption(item);
@@ -461,6 +708,17 @@ function renderInstruments(data) {
         });
 
     });
+
+
+    if (!instrumentList.children.length) {
+
+        instrumentList.innerHTML = `
+            <p class="dropdown-status">
+                No instruments found.
+            </p>
+        `;
+
+    }
 
 }
 
@@ -473,6 +731,7 @@ function renderMajorIndices(data) {
 
     instrumentList.innerHTML = "";
 
+
     const heading = document.createElement("div");
 
     heading.className =
@@ -482,7 +741,9 @@ function renderMajorIndices(data) {
 
     instrumentList.appendChild(heading);
 
+
     const majorIndices = data.filter(isHighlightedIndex);
+
 
     if (majorIndices.length === 0) {
 
@@ -495,7 +756,9 @@ function renderMajorIndices(data) {
 
         instrumentList.appendChild(empty);
 
-    } else {
+    }
+
+    else {
 
         majorIndices.forEach(item => {
 
@@ -505,7 +768,8 @@ function renderMajorIndices(data) {
 
     }
 
-    // Back to all categories
+
+    // BACK BUTTON
 
     const backButton = document.createElement("button");
 
@@ -513,7 +777,8 @@ function renderMajorIndices(data) {
 
     backButton.className = "indices-back-option";
 
-    backButton.textContent = "← Back to All Stocks / Indices";
+    backButton.textContent =
+        "← Back to All Stocks / Indices";
 
     backButton.addEventListener("click", function() {
 
@@ -538,22 +803,26 @@ function createInstrumentOption(item, isMajorIndex = false) {
 
     option.className = "instrument-option";
 
+
     const securityId = getValue(item.security_id);
 
     const symbol = getValue(item.symbol);
 
     const name = getValue(item.name);
 
-    // Security ID first
+
+    // SECURITY ID FIRST
 
     option.textContent =
         securityId + " - " + (name || symbol);
+
 
     if (isMajorIndex || isHighlightedIndex(item)) {
 
         option.classList.add("highlighted-index");
 
     }
+
 
     const details = document.createElement("span");
 
@@ -565,11 +834,13 @@ function createInstrumentOption(item, isMajorIndex = false) {
 
     option.appendChild(details);
 
+
     option.addEventListener("click", function() {
 
         selectInstrument(item);
 
     });
+
 
     instrumentList.appendChild(option);
 
@@ -592,6 +863,7 @@ stockSearch.addEventListener("input", function() {
 
     }
 
+
     const filtered = instruments.filter(item => {
 
         const securityId =
@@ -612,6 +884,7 @@ stockSearch.addEventListener("input", function() {
         const category =
             getValue(item.category).toLowerCase();
 
+
         return (
             securityId.includes(query) ||
             symbol.includes(query) ||
@@ -623,7 +896,725 @@ stockSearch.addEventListener("input", function() {
 
     });
 
+
     renderInstruments(filtered);
+
+});
+
+
+// =====================================================
+// CHART CONFIGURATION
+// =====================================================
+
+let chartSocket = null;
+
+let priceChart = null;
+
+let candleSeries = null;
+
+let chartResizeObserver = null;
+
+let selectedChartInstrument = null;
+
+let currentInterval = 5;
+
+let lastCandleTime = null;
+
+let lastLiveCandle = null;
+
+let chartReady = false;
+
+
+// =====================================================
+// CHART ELEMENTS
+// =====================================================
+
+const chartContainer =
+    document.getElementById("live-chart");
+
+const chartLoading =
+    document.getElementById("chart-loading");
+
+const chartStatusText =
+    document.getElementById("chart-status-text");
+
+const chartStatusDot =
+    document.getElementById("status-dot");
+
+const liveLtp =
+    document.getElementById("live-ltp");
+
+const chartInstrumentName =
+    document.getElementById("chart-instrument-name");
+
+const chartFooterStatus =
+    document.getElementById("chart-footer-status");
+
+
+// =====================================================
+// CHART STATUS
+// =====================================================
+
+function setChartStatus(status, message) {
+
+    chartStatusText.textContent = message;
+
+    chartStatusDot.className = "status-dot";
+
+    if (status === "connected") {
+
+        chartStatusDot.classList.add("status-connected");
+
+    }
+
+    else if (status === "error") {
+
+        chartStatusDot.classList.add("status-error");
+
+    }
+
+    else if (status === "connecting") {
+
+        chartStatusDot.classList.add("status-connecting");
+
+    }
+
+}
+
+
+// =====================================================
+// INITIALIZE CHART
+// =====================================================
+
+function initializeChart() {
+
+    if (typeof LightweightCharts === "undefined") {
+
+        chartLoading.hidden = false;
+
+        chartLoading.textContent =
+            "Chart library could not be loaded. Check your internet connection.";
+
+        return false;
+    }
+
+    // Remove previous chart instance.
+
+    if (chartResizeObserver) {
+        chartResizeObserver.disconnect();
+        chartResizeObserver = null;
+    }
+
+    if (priceChart) {
+        priceChart.remove();
+        priceChart = null;
+        candleSeries = null;
+    }
+
+    const chartHost = chartContainer.parentElement;
+
+    const width = Math.max(
+        300,
+        chartHost.clientWidth
+    );
+
+    const height = Math.max(
+        300,
+        chartHost.clientHeight
+    );
+
+    priceChart = LightweightCharts.createChart(
+        chartContainer,
+        {
+            width: width,
+            height: height,
+
+            layout: {
+                background: {
+                    color: "#ffffff"
+                },
+                textColor: "#526078"
+            },
+
+            grid: {
+                vertLines: {
+                    color: "#eef1f6"
+                },
+                horzLines: {
+                    color: "#eef1f6"
+                }
+            },
+
+            crosshair: {
+                mode: LightweightCharts.CrosshairMode.Normal
+            },
+
+            rightPriceScale: {
+                borderColor: "#e4e8ef",
+                visible: true,
+                autoScale: true
+            },
+
+            timeScale: {
+                borderColor: "#e4e8ef",
+                timeVisible: true,
+                secondsVisible: false,
+                rightOffset: 5,
+                barSpacing: 8
+            },
+
+            handleScroll: {
+                mouseWheel: true,
+                pressedMouseMove: true,
+                horzTouchDrag: true,
+                vertTouchDrag: true
+            },
+
+            handleScale: {
+                mouseWheel: true,
+                pinch: true,
+                axisPressedMouseMove: true
+            }
+        }
+    );
+
+    candleSeries = priceChart.addCandlestickSeries({
+        upColor: "#16a36a",
+        downColor: "#e34b4b",
+        borderUpColor: "#16a36a",
+        borderDownColor: "#e34b4b",
+        wickUpColor: "#16a36a",
+        wickDownColor: "#e34b4b"
+    });
+
+    // Resize chart whenever its available space changes.
+
+    chartResizeObserver = new ResizeObserver(() => {
+
+        if (!priceChart) return;
+
+        const newWidth = chartHost.clientWidth;
+        const newHeight = chartHost.clientHeight;
+
+        if (newWidth <= 0 || newHeight <= 0) return;
+
+        priceChart.applyOptions({
+            width: newWidth,
+            height: newHeight
+        });
+
+    });
+
+    chartResizeObserver.observe(chartHost);
+
+    chartReady = true;
+
+    return true;
+}
+
+
+// =====================================================
+// LOAD HISTORICAL CANDLES
+// =====================================================
+
+// =====================================================
+// LOAD HISTORICAL CANDLES
+// =====================================================
+
+async function loadHistoricalCandles(item, interval) {
+
+    if (!item || !candleSeries) return;
+
+    chartLoading.hidden = false;
+    chartLoading.textContent = "Loading historical candles...";
+
+    chartFooterStatus.textContent = "Requesting historical data...";
+
+    const params = new URLSearchParams({
+        security_id: item.security_id,
+        exchange_segment: item.exchange_segment,
+        interval: interval
+    });
+
+    try {
+
+        const response = await fetch(
+            "/api/chart/history?" + params.toString(),
+            {
+                cache: "no-store"
+            }
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                data.error || "Historical API request failed."
+            );
+        }
+
+        if (!Array.isArray(data.candles)) {
+            throw new Error("Invalid candle data received from server.");
+        }
+
+        // Remove old candles.
+
+        candleSeries.setData([]);
+
+        lastCandleTime = null;
+        lastLiveCandle = null;
+
+        if (data.candles.length === 0) {
+
+            chartLoading.hidden = false;
+
+            chartLoading.textContent =
+                "No historical candles returned by Dhan.";
+
+            chartFooterStatus.textContent =
+                "No historical data available";
+
+            return;
+        }
+
+        // Sort candles and remove duplicate timestamps.
+
+        const candleMap = new Map();
+
+        data.candles.forEach(candle => {
+
+            const time = Number(candle.time);
+
+            if (
+                !Number.isFinite(time) ||
+                !Number.isFinite(Number(candle.open)) ||
+                !Number.isFinite(Number(candle.high)) ||
+                !Number.isFinite(Number(candle.low)) ||
+                !Number.isFinite(Number(candle.close))
+            ) {
+                return;
+            }
+
+            candleMap.set(time, {
+                time: time,
+                open: Number(candle.open),
+                high: Number(candle.high),
+                low: Number(candle.low),
+                close: Number(candle.close)
+            });
+
+        });
+
+        const cleanCandles = Array.from(candleMap.values())
+            .sort((a, b) => a.time - b.time);
+
+        if (cleanCandles.length === 0) {
+            throw new Error("Dhan returned no valid OHLC candles.");
+        }
+
+        candleSeries.setData(cleanCandles);
+
+        lastCandleTime =
+            cleanCandles[cleanCandles.length - 1].time;
+
+        lastLiveCandle = null;
+
+        // Display the complete available historical chart.
+
+        priceChart.timeScale().fitContent();
+
+        chartLoading.hidden = true;
+
+        chartFooterStatus.textContent =
+            cleanCandles.length + " historical candles loaded";
+
+        console.log(
+            "Historical candles loaded:",
+            cleanCandles.length
+        );
+
+    }
+
+    catch(error) {
+
+        console.error("Historical chart error:", error);
+
+        chartLoading.hidden = false;
+        chartLoading.textContent = error.message;
+
+        chartFooterStatus.textContent =
+            "Historical data unavailable";
+
+    }
+}
+
+// =====================================================
+// CONNECT SOCKET.IO
+// =====================================================
+
+function initializeSocket() {
+
+    if (chartSocket) return;
+
+    if (typeof io === "undefined") {
+
+        setChartStatus(
+            "error",
+            "Socket.IO library could not be loaded."
+        );
+
+        return;
+
+    }
+
+
+    chartSocket = io();
+
+
+    chartSocket.on("connect", function() {
+
+        setChartStatus(
+            "connected",
+            "Dashboard connected. Waiting for market feed..."
+        );
+
+
+        if (selectedChartInstrument) {
+
+            sendInstrumentSubscription(
+                selectedChartInstrument
+            );
+
+        }
+
+    });
+
+
+    chartSocket.on("disconnect", function() {
+
+        setChartStatus(
+            "error",
+            "Live connection disconnected."
+        );
+
+    });
+
+
+    chartSocket.on("connect_error", function(error) {
+
+        console.error("Socket connection error:", error);
+
+        setChartStatus(
+            "error",
+            "Unable to connect to live feed."
+        );
+
+    });
+
+
+    // ================================================
+    // FEED STATUS EVENTS
+    // ================================================
+
+    chartSocket.on("feed_status", function(data) {
+
+        if (!data) return;
+
+        const status = data.status || "connecting";
+
+        const message = data.message || "Market feed status updated.";
+
+        setChartStatus(status, message);
+
+    });
+
+
+    // ================================================
+    // LIVE MARKET TICK EVENTS
+    // ================================================
+
+    chartSocket.on("market_tick", function(data) {
+
+        handleLiveTick(data);
+
+    });
+
+}
+
+
+// =====================================================
+// SEND SELECTED INSTRUMENT TO BACKEND
+// =====================================================
+
+function sendInstrumentSubscription(item) {
+
+    if (!chartSocket || !chartSocket.connected) {
+        return;
+    }
+
+
+    chartSocket.emit(
+        "select_instrument",
+        {
+
+            security_id: item.security_id,
+
+            exchange_segment: item.exchange_segment
+
+        }
+    );
+
+
+    setChartStatus(
+        "connecting",
+        "Subscribing to " + item.symbol + "..."
+    );
+
+}
+
+
+// =====================================================
+// START LIVE CHART
+// =====================================================
+
+// =====================================================
+// START LIVE CHART
+// =====================================================
+
+async function startLiveChart(item) {
+
+    selectedChartInstrument = item;
+
+    currentInterval = getActiveInterval();
+
+    chartInstrumentName.textContent =
+        item.name || item.symbol;
+
+    liveLtp.textContent = "--";
+
+    lastCandleTime = null;
+    lastLiveCandle = null;
+
+    chartLoading.hidden = false;
+    chartLoading.textContent = "Initializing chart...";
+
+    // Wait for the selected instrument panel to become visible.
+
+    await new Promise(resolve => {
+        requestAnimationFrame(() => {
+            requestAnimationFrame(resolve);
+        });
+    });
+
+    const initialized = initializeChart();
+
+    if (!initialized) return;
+
+    initializeSocket();
+
+    // Historical candles load even if live feed is disconnected.
+
+    await loadHistoricalCandles(
+        item,
+        currentInterval
+    );
+
+    // Live feed is an additional feature.
+
+    sendInstrumentSubscription(item);
+}
+
+// =====================================================
+// GET ACTIVE TIMEFRAME
+// =====================================================
+
+function getActiveInterval() {
+
+    const activeButton = document.querySelector(
+        ".timeframe-btn.active"
+    );
+
+    return activeButton
+        ? Number(activeButton.dataset.interval)
+        : 5;
+
+}
+
+
+// =====================================================
+// HANDLE LIVE TICK
+// =====================================================
+
+function handleLiveTick(data) {
+
+    if (!data || !selectedChartInstrument) return;
+
+
+    if (
+        String(data.security_id) !==
+        String(selectedChartInstrument.security_id)
+    ) {
+
+        return;
+
+    }
+
+
+    if (
+        data.exchange_segment !==
+        selectedChartInstrument.exchange_segment
+    ) {
+
+        return;
+
+    }
+
+
+    const ltp = Number(data.ltp);
+
+    if (!Number.isFinite(ltp) || ltp <= 0) {
+        return;
+    }
+
+
+    // Update live price.
+
+    liveLtp.textContent =
+        ltp.toLocaleString("en-IN", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+
+
+    if (!candleSeries) return;
+
+
+    const intervalSeconds = currentInterval * 60;
+
+    const currentTime = Math.floor(
+        Date.now() / 1000 / intervalSeconds
+    ) * intervalSeconds;
+
+
+    // Ignore any out-of-order tick older than chart's latest candle.
+
+    if (
+        lastCandleTime !== null &&
+        currentTime < lastCandleTime
+    ) {
+
+        return;
+
+    }
+
+
+    // Create a new candle when the timeframe changes.
+
+    if (
+        !lastLiveCandle ||
+        lastLiveCandle.time !== currentTime
+    ) {
+
+        lastLiveCandle = {
+
+            time: currentTime,
+
+            open: ltp,
+
+            high: ltp,
+
+            low: ltp,
+
+            close: ltp
+
+        };
+
+    }
+
+    else {
+
+        lastLiveCandle.high = Math.max(
+            lastLiveCandle.high,
+            ltp
+        );
+
+        lastLiveCandle.low = Math.min(
+            lastLiveCandle.low,
+            ltp
+        );
+
+        lastLiveCandle.close = ltp;
+
+    }
+
+
+    try {
+
+        candleSeries.update(lastLiveCandle);
+
+        lastCandleTime = currentTime;
+
+        chartLoading.hidden = true;
+
+        chartFooterStatus.textContent =
+            "Live market ticks received";
+
+    }
+
+    catch(error) {
+
+        console.error(
+            "Unable to update live candle:",
+            error
+        );
+
+    }
+
+}
+
+
+// =====================================================
+// TIMEFRAME BUTTONS
+// =====================================================
+
+document.querySelectorAll(
+    ".timeframe-btn"
+).forEach(button => {
+
+
+    button.addEventListener("click", async function() {
+
+        if (!selectedChartInstrument) return;
+
+
+        document.querySelectorAll(
+            ".timeframe-btn"
+        ).forEach(btn => {
+
+            btn.classList.remove("active");
+
+        });
+
+
+        this.classList.add("active");
+
+
+        currentInterval = Number(
+            this.dataset.interval
+        );
+
+
+        lastCandleTime = null;
+
+        lastLiveCandle = null;
+
+
+        await loadHistoricalCandles(
+            selectedChartInstrument,
+            currentInterval
+        );
+
+    });
 
 });
 
@@ -640,45 +1631,103 @@ function selectInstrument(item) {
 
     const name = getValue(item.name);
 
+
     dropdownLabel.textContent =
         securityId + " - " + (name || symbol);
+
 
     dropdownMenu.hidden = true;
 
     stockSearch.value = "";
 
+
     document.getElementById(
         "workspace-placeholder"
     ).hidden = true;
+
 
     const selected =
         document.getElementById("selected-instrument");
 
     selected.hidden = false;
 
+
     document.getElementById(
         "selected-name"
     ).textContent = name || symbol;
+
 
     document.getElementById(
         "selected-symbol"
     ).textContent = "Symbol: " + symbol;
 
+
     document.getElementById(
         "selected-security"
     ).textContent = "Security ID: " + securityId;
+
 
     document.getElementById(
         "selected-segment"
     ).textContent =
         "Segment: " + getValue(item.exchange_segment);
 
+
     window.selectedInstrument = item;
 
-    console.log("Selected Instrument:", item);
+
+    console.log(
+        "Selected Instrument:",
+        item
+    );
+
+
+    // START THE LIVE CHART.
+
+    startLiveChart(item);
 
 }
 
+// =====================================================
+// OPEN SELECTED INSTRUMENT IN FULL SCREEN TAB
+// =====================================================
+
+const fullChartButton = document.getElementById(
+    "open-full-chart"
+);
+
+if (fullChartButton) {
+
+    fullChartButton.addEventListener("click", function () {
+
+        if (!selectedChartInstrument) {
+
+            alert("Please select a stock or index first.");
+
+            return;
+
+        }
+
+        const item = selectedChartInstrument;
+
+        const params = new URLSearchParams({
+
+            security_id: item.security_id,
+
+            exchange_segment: item.exchange_segment
+
+        });
+
+        const url = "/chart/full?" + params.toString();
+
+        window.open(
+            url,
+            "_blank"
+        );
+
+    });
+
+}
 
 // =====================================================
 // START APPLICATION
