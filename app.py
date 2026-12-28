@@ -1,3 +1,4 @@
+
 import csv
 import io
 import os
@@ -377,6 +378,53 @@ def register():
 
 
 # ==================================================
+# INSTRUMENT NAME VALIDATION
+# ==================================================
+
+def is_valid_instrument_name(value):
+
+    value = str(value or "").strip()
+
+    if not value:
+        return False
+
+    # Reject numeric-only values such as "51".
+    if value.isdigit():
+        return False
+
+    return True
+
+
+def get_instrument_display_name(row):
+
+    trading_symbol = row.get(
+        "SEM_TRADING_SYMBOL", ""
+    ).strip()
+
+    custom_symbol = row.get(
+        "SEM_CUSTOM_SYMBOL", ""
+    ).strip()
+
+    alternate_name = row.get(
+        "SM_SYMBOL_NAME", ""
+    ).strip()
+
+    # Prefer the actual trading symbol.
+    if is_valid_instrument_name(trading_symbol):
+        return trading_symbol
+
+    # Use custom symbol only if it is not numeric.
+    if is_valid_instrument_name(custom_symbol):
+        return custom_symbol
+
+    # Last available alternative.
+    if is_valid_instrument_name(alternate_name):
+        return alternate_name
+
+    return trading_symbol or custom_symbol or alternate_name
+
+
+# ==================================================
 # DHAN INSTRUMENT MASTER
 # ==================================================
 
@@ -421,7 +469,9 @@ def get_dhan_instruments():
         for raw_row in reader:
 
             row = {
-                key.strip(): (value or "").strip()
+                str(key).strip().lstrip("\ufeff"): (
+                    value or ""
+                ).strip()
                 for key, value in raw_row.items()
                 if key
             }
@@ -434,26 +484,23 @@ def get_dhan_instruments():
                 "SEM_SEGMENT", ""
             ).upper()
 
-            instrument_name = row.get(
+            instrument_type = row.get(
                 "SEM_INSTRUMENT_NAME", ""
             ).upper()
 
             symbol = row.get(
                 "SEM_TRADING_SYMBOL", ""
-            )
-
-            display_name = (
-                row.get("SEM_CUSTOM_SYMBOL", "")
-                or row.get("SM_SYMBOL_NAME", "")
-                or symbol
-            )
+            ).strip()
 
             security_id = row.get(
                 "SEM_SMST_SECURITY_ID", ""
-            )
+            ).strip()
 
             if not security_id or not symbol:
                 continue
+
+            # Corrected instrument display-name extraction.
+            display_name = get_instrument_display_name(row)
 
             item = None
 
@@ -464,7 +511,7 @@ def get_dhan_instruments():
             if (
                 exchange == "NSE"
                 and segment == "E"
-                and instrument_name == "EQUITY"
+                and instrument_type == "EQUITY"
             ):
 
                 item = {
@@ -484,7 +531,7 @@ def get_dhan_instruments():
             elif (
                 exchange == "BSE"
                 and segment == "E"
-                and instrument_name == "EQUITY"
+                and instrument_type == "EQUITY"
             ):
 
                 item = {
@@ -689,7 +736,6 @@ def chart_history():
 
         to_date = datetime.now().date()
 
-        # Dhan intraday endpoint provides recent trading-day candles.
         from_date = to_date - timedelta(days=5)
 
         response = dhan_client.intraday_minute_data(
@@ -985,8 +1031,6 @@ def start_market_feed(instrument):
         market_feed = None
         active_feed_key = feed_key
 
-    # Close the previous subscription before starting another one.
-
     if old_feed is not None:
 
         try:
@@ -1143,7 +1187,7 @@ def socket_select_instrument(payload):
             }
         )
 
-    
+
 # ==================================================
 # HOME DASHBOARD
 # ==================================================
@@ -1153,8 +1197,6 @@ def home():
 
     if not session.get("username"):
         return redirect(url_for("login"))
-
-    # Restart session timer whenever Home is loaded/refreshed.
 
     session["login_time"] = time.time()
 
@@ -1193,28 +1235,83 @@ def full_chart():
     if not session.get("username"):
         return redirect(url_for("login"))
 
-    security_id = request.args.get("security_id", "").strip()
-    exchange_segment = request.args.get("exchange_segment", "").strip()
+    security_id = request.args.get(
+        "security_id", ""
+    ).strip()
+
+    exchange_segment = request.args.get(
+        "exchange_segment", ""
+    ).strip()
 
     if not security_id or not exchange_segment:
         return "Invalid instrument selection.", 400
 
     try:
-        instrument = find_instrument(security_id, exchange_segment)
+
+        instrument = find_instrument(
+            security_id,
+            exchange_segment
+        )
 
         if instrument is None:
             return "Instrument not found.", 404
 
+        # Read the actual name from the corrected instrument record.
+        instrument_name = instrument.get("name", "").strip()
+
+        # Fallback to trading symbol if name is empty or numeric.
+        if not is_valid_instrument_name(instrument_name):
+
+            instrument_name = instrument.get(
+                "symbol", ""
+            ).strip()
+
+        app.logger.info(
+            "=========================================="
+        )
+
+        app.logger.info(
+            "FULL CHART INSTRUMENT"
+        )
+
+        app.logger.info(
+            "Instrument Name: %s",
+            instrument_name
+        )
+
+        app.logger.info(
+            "Security ID: %s",
+            security_id
+        )
+
+        app.logger.info(
+            "Exchange Segment: %s",
+            exchange_segment
+        )
+
+        app.logger.info(
+            "Complete Instrument Record: %s",
+            instrument
+        )
+
+        app.logger.info(
+            "=========================================="
+        )
+
         return render_template(
             "full_chart.html",
             instrument=instrument,
-            instrument_name=security_id,
+            instrument_name=instrument_name,
             security_id=security_id,
             exchange_segment=exchange_segment
         )
 
     except Exception:
-        app.logger.exception("Full screen chart loading failed.")
+
+        app.logger.exception(
+            "Full screen chart loading failed."
+        )
+
         return "Unable to load full screen chart.", 500
 
 
@@ -1226,8 +1323,6 @@ print("\n========== REGISTERED FLASK ROUTES ==========")
 print(app.url_map)
 print("=============================================\n")
 
-if __name__ == "__main__":
-    socketio.run(app, host="127.0.0.1", port=5000, debug=True, use_reloader=False)
 
 if __name__ == "__main__":
 
