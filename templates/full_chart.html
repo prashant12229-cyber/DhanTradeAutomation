@@ -3,97 +3,736 @@
 <html>
 <head>
     <title>{{ instrument_name }} - Full Chart</title>
-
     <meta name="viewport" content="width=device-width, initial-scale=1">
 
     <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 
     <style>
-        * {
-            box-sizing: border-box;
-        }
+        * { box-sizing: border-box; }
 
         body {
             margin: 0;
             padding: 0;
-            background: #ffffff;
+            background: white;
             font-family: Arial, sans-serif;
             overflow: hidden;
         }
 
         .chart-header {
-            height: 48px;
+            min-height: 52px;
             display: flex;
             align-items: center;
             justify-content: space-between;
-            padding: 0 16px;
+            padding: 6px 14px;
             border-bottom: 1px solid #ddd;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        .header-left, .header-right {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+
+        .title {
+            font-size: 15px;
+            font-weight: bold;
+            margin-right: 2px;
+        }
+
+        .security-id {
+            font-size: 11px;
+            color: #777;
+            font-weight: normal;
+            margin-right: 12px;
+        }
+
+        .tf-btn {
+            border: 1px solid #ccc;
+            background: white;
+            padding: 6px 11px;
+            cursor: pointer;
+            border-radius: 4px;
+            font-size: 12px;
+        }
+
+        .tf-btn.active {
+            background: #1565c0;
+            color: white;
+            border-color: #1565c0;
+        }
+
+        .close-btn {
+            padding: 6px 12px;
+            cursor: pointer;
         }
 
         #chart {
             width: 100%;
-            height: calc(100vh - 48px);
+            height: calc(100vh - 52px);
+            position: relative;
         }
 
-        .title {
-            font-size: 16px;
-            font-weight: bold;
+        #volumeProfileCanvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 5;
+        }
+
+        .vp-legend {
+            position: absolute;
+            top: 12px;
+            left: 12px;
+            z-index: 6;
+            background: rgba(255,255,255,.94);
+            border: 1px solid #ddd;
+            padding: 8px 10px;
+            border-radius: 4px;
+            font-size: 11px;
+            line-height: 20px;
+            pointer-events: none;
+        }
+
+        .poc { color: #e53935; font-weight: bold; }
+        .vah { color: #1976d2; font-weight: bold; }
+        .val { color: #00897b; font-weight: bold; }
+
+        .session-info {
+            font-size: 11px;
+            color: #666;
+        }
+
+        .status {
+            font-size: 11px;
+            color: #00897b;
         }
     </style>
 </head>
 
 <body>
 
-    <div class="chart-header">
-        <div class="title">{{ instrument_name }}</div>
-        <button onclick="window.close()">Close Chart</button>
+<div class="chart-header">
+
+    <div class="header-left">
+
+        <div class="title">
+            {{ instrument_name }}
+        </div>
+
+        <span class="security-id">
+            (Security ID: {{ security_id }})
+        </span>
+
+        <button class="tf-btn" data-interval="1">1m</button>
+        <button class="tf-btn" data-interval="5">5m</button>
+        <button class="tf-btn" data-interval="15">15m</button>
+        <button class="tf-btn" data-interval="25">25m</button>
+        <button class="tf-btn" data-interval="60">60m</button>
+
     </div>
 
-    <div id="chart"></div>
+    <div class="header-right">
 
-    <script>
-        const chartElement = document.getElementById("chart");
+        <span class="session-info" id="sessionDate"></span>
 
-        const chart = LightweightCharts.createChart(chartElement, {
-            width: chartElement.clientWidth,
-            height: chartElement.clientHeight,
-            layout: {
-                background: { color: "#ffffff" },
-                textColor: "#333333"
-            },
-            grid: {
-                vertLines: { color: "#eeeeee" },
-                horzLines: { color: "#eeeeee" }
-            },
-            rightPriceScale: {
-                visible: true
-            },
-            timeScale: {
-                timeVisible: true,
-                secondsVisible: false
+        <span class="status" id="chartStatus">Loading...</span>
+
+        <button class="close-btn" onclick="window.close()">
+            Close Chart
+        </button>
+
+    </div>
+
+</div>
+
+<div id="chart">
+
+    <canvas id="volumeProfileCanvas"></canvas>
+
+    <div class="vp-legend">
+
+        <div>
+            <span class="poc">POC:</span>
+            <span id="vpPOC">Searching...</span>
+        </div>
+
+        <div>
+            <span class="vah">VAH:</span>
+            <span id="vpVAH">Searching...</span>
+        </div>
+
+        <div>
+            <span class="val">VAL:</span>
+            <span id="vpVAL">Searching...</span>
+        </div>
+
+        <div>
+            <span>Profile:</span>
+            <span id="vpStatus">Waiting...</span>
+        </div>
+
+    </div>
+
+</div>
+
+<script>
+
+// =====================================================
+// CONFIGURATION
+// =====================================================
+
+const SECURITY_ID = "{{ security_id }}";
+const EXCHANGE_SEGMENT = "{{ exchange_segment }}";
+
+const VP_CONFIG = {
+    bins: 80,
+    valueAreaPercent: 70,
+    maxWidthPercent: 0.22,
+    leftPadding: 12,
+    refreshInterval: 30000
+};
+
+// =====================================================
+// TIMEFRAME PERSISTENCE
+// =====================================================
+
+// Separate saved timeframe for each instrument and segment.
+const TIMEFRAME_STORAGE_KEY =
+    `chart_timeframe_${EXCHANGE_SEGMENT}_${SECURITY_ID}`;
+
+const VALID_INTERVALS = ["1", "5", "15", "25", "60"];
+
+function getSavedTimeframe() {
+
+    const savedInterval =
+        localStorage.getItem(TIMEFRAME_STORAGE_KEY);
+
+    return VALID_INTERVALS.includes(savedInterval)
+        ? savedInterval
+        : "1";
+
+}
+
+let currentInterval = getSavedTimeframe();
+
+function updateTimeframeButtons() {
+
+    document.querySelectorAll(".tf-btn").forEach(button => {
+
+        button.classList.toggle(
+            "active",
+            button.dataset.interval === currentInterval
+        );
+
+    });
+
+}
+
+// Restore the selected timeframe button immediately.
+updateTimeframeButtons();
+
+let historicalCandles = [];
+let volumeProfile = null;
+
+let firstLoad = true;
+let refreshTimer = null;
+
+
+// =====================================================
+// INDIA DATE
+// =====================================================
+
+function getIndiaDate() {
+
+    const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+    }).formatToParts(new Date());
+
+    const values = {};
+
+    parts.forEach(p => {
+        values[p.type] = p.value;
+    });
+
+    return `${values.year}-${values.month}-${values.day}`;
+}
+
+const sessionDate = getIndiaDate();
+
+document.getElementById("sessionDate").textContent =
+    "Session: " + sessionDate;
+
+
+// =====================================================
+// CHART INITIALIZATION
+// =====================================================
+
+const chartElement = document.getElementById("chart");
+
+const chart = LightweightCharts.createChart(chartElement, {
+
+    width: chartElement.clientWidth,
+    height: chartElement.clientHeight,
+
+    layout: {
+        background: { color: "#ffffff" },
+        textColor: "#333333"
+    },
+
+    grid: {
+        vertLines: { color: "#eeeeee" },
+        horzLines: { color: "#eeeeee" }
+    },
+
+    rightPriceScale: {
+        visible: true
+    },
+
+    timeScale: {
+        timeVisible: true,
+        secondsVisible: false
+    }
+
+});
+
+const candleSeries = chart.addCandlestickSeries();
+
+
+// =====================================================
+// CANVAS
+// =====================================================
+
+const vpCanvas = document.getElementById("volumeProfileCanvas");
+const ctx = vpCanvas.getContext("2d");
+
+
+function resizeCanvas() {
+
+    const width = chartElement.clientWidth;
+    const height = chartElement.clientHeight;
+
+    const dpr = window.devicePixelRatio || 1;
+
+    vpCanvas.width = Math.round(width * dpr);
+    vpCanvas.height = Math.round(height * dpr);
+
+    vpCanvas.style.width = width + "px";
+    vpCanvas.style.height = height + "px";
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    drawVolumeProfile();
+
+}
+
+
+// =====================================================
+// CONVERT CANDLE TIME TO INDIA DATE
+// =====================================================
+
+function getCandleIndiaDate(time) {
+
+    let date;
+
+    if (typeof time === "number") {
+
+        date = new Date(time * 1000);
+
+    } else if (typeof time === "string") {
+
+        if (/^\d{4}-\d{2}-\d{2}$/.test(time)) {
+            return time;
+        }
+
+        date = new Date(time);
+
+    } else if (time && time.year) {
+
+        return [
+            time.year,
+            String(time.month).padStart(2, "0"),
+            String(time.day).padStart(2, "0")
+        ].join("-");
+
+    } else {
+
+        return null;
+
+    }
+
+    if (isNaN(date.getTime())) return null;
+
+    const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+    }).formatToParts(date);
+
+    const values = {};
+
+    parts.forEach(p => {
+        values[p.type] = p.value;
+    });
+
+    return `${values.year}-${values.month}-${values.day}`;
+
+}
+
+
+// =====================================================
+// FILTER TODAY'S CANDLES ONLY
+// =====================================================
+
+function filterTodayCandles(candles) {
+
+    return candles.filter(candle => {
+
+        return getCandleIndiaDate(candle.time) === sessionDate;
+
+    });
+
+}
+
+
+// =====================================================
+// VOLUME PROFILE CALCULATION
+// =====================================================
+
+function calculateVolumeProfile(candles) {
+
+    if (!candles || candles.length === 0) {
+        return null;
+    }
+
+    let minPrice = Infinity;
+    let maxPrice = -Infinity;
+
+    candles.forEach(candle => {
+
+        minPrice = Math.min(minPrice, Number(candle.low));
+
+        maxPrice = Math.max(maxPrice, Number(candle.high));
+
+    });
+
+    const range = maxPrice - minPrice;
+
+    if (!Number.isFinite(range) || range <= 0) {
+        return null;
+    }
+
+    const binSize = range / VP_CONFIG.bins;
+
+    const bins = Array(VP_CONFIG.bins).fill(0);
+
+
+    candles.forEach(candle => {
+
+        const low = Number(candle.low);
+        const high = Number(candle.high);
+        const volume = Number(candle.volume);
+
+        if (
+            !Number.isFinite(low) ||
+            !Number.isFinite(high) ||
+            !Number.isFinite(volume) ||
+            volume < 0 ||
+            high < low
+        ) {
+            return;
+        }
+
+        if (high === low) {
+
+            const index = Math.min(
+                VP_CONFIG.bins - 1,
+                Math.max(0, Math.floor((low - minPrice) / binSize))
+            );
+
+            bins[index] += volume;
+
+            return;
+        }
+
+        const firstBin = Math.max(
+            0,
+            Math.floor((low - minPrice) / binSize)
+        );
+
+        const lastBin = Math.min(
+            VP_CONFIG.bins - 1,
+            Math.floor((high - minPrice) / binSize)
+        );
+
+        for (let i = firstBin; i <= lastBin; i++) {
+
+            const binLow = minPrice + i * binSize;
+            const binHigh = binLow + binSize;
+
+            const overlap = Math.max(
+                0,
+                Math.min(high, binHigh) - Math.max(low, binLow)
+            );
+
+            if (overlap > 0) {
+
+                bins[i] += volume * (overlap / (high - low));
+
             }
-        });
 
-        const candleSeries = chart.addCandlestickSeries();
+        }
 
-        new ResizeObserver(() => {
-            chart.applyOptions({
-                width: chartElement.clientWidth,
-                height: chartElement.clientHeight
-            });
-        }).observe(chartElement);
+    });
 
-async function loadChart() {
+
+    const totalVolume = bins.reduce(
+        (sum, value) => sum + value,
+        0
+    );
+
+    if (totalVolume <= 0) {
+        return null;
+    }
+
+
+    let pocIndex = 0;
+
+    for (let i = 1; i < bins.length; i++) {
+
+        if (bins[i] > bins[pocIndex]) {
+            pocIndex = i;
+        }
+
+    }
+
+
+    const targetVolume =
+        totalVolume * VP_CONFIG.valueAreaPercent / 100;
+
+    let accumulatedVolume = bins[pocIndex];
+
+    let upperIndex = pocIndex;
+    let lowerIndex = pocIndex;
+
+    while (accumulatedVolume < targetVolume) {
+
+        const upper = upperIndex + 1;
+        const lower = lowerIndex - 1;
+
+        const upperVolume =
+            upper < bins.length ? bins[upper] : -1;
+
+        const lowerVolume =
+            lower >= 0 ? bins[lower] : -1;
+
+        if (upperVolume === -1 && lowerVolume === -1) {
+            break;
+        }
+
+        if (upperVolume >= lowerVolume) {
+
+            accumulatedVolume += upperVolume;
+            upperIndex = upper;
+
+        } else {
+
+            accumulatedVolume += lowerVolume;
+            lowerIndex = lower;
+
+        }
+
+    }
+
+
+    return {
+
+        bins,
+        binSize,
+        minPrice,
+        maxPrice,
+        totalVolume,
+
+        pocIndex,
+
+        poc: minPrice + (pocIndex + 0.5) * binSize,
+
+        vah: minPrice + (upperIndex + 1) * binSize,
+
+        val: minPrice + lowerIndex * binSize,
+
+        upperIndex,
+        lowerIndex
+
+    };
+
+}
+
+
+// =====================================================
+// DRAW PROFILE
+// =====================================================
+
+function drawVolumeProfile() {
+
+    const width = chartElement.clientWidth;
+    const height = chartElement.clientHeight;
+
+    ctx.clearRect(0, 0, width, height);
+
+    if (!volumeProfile) return;
+
+    const profile = volumeProfile;
+
+    const maxVolume = Math.max(...profile.bins);
+
+    if (maxVolume <= 0) return;
+
+    const maxBarWidth = width * VP_CONFIG.maxWidthPercent;
+
+    const startX = VP_CONFIG.leftPadding;
+
+
+    profile.bins.forEach((volume, index) => {
+
+        const priceLow =
+            profile.minPrice + index * profile.binSize;
+
+        const priceHigh = priceLow + profile.binSize;
+
+        const y1 = candleSeries.priceToCoordinate(priceHigh);
+        const y2 = candleSeries.priceToCoordinate(priceLow);
+
+        if (y1 === null || y2 === null) return;
+
+        const barHeight = Math.max(1, y2 - y1);
+
+        const barWidth =
+            (volume / maxVolume) * maxBarWidth;
+
+        const isPOC = index === profile.pocIndex;
+
+        ctx.fillStyle = isPOC
+            ? "rgba(229,57,53,0.90)"
+            : "rgba(100,149,237,0.48)";
+
+        ctx.fillRect(
+            startX,
+            y1,
+            barWidth,
+            barHeight
+        );
+
+    });
+
+
+    function drawLevel(price, color, label, lineWidth) {
+
+        const y = candleSeries.priceToCoordinate(price);
+
+        if (y === null) return;
+
+        ctx.beginPath();
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = lineWidth;
+        ctx.setLineDash([5, 3]);
+
+        ctx.moveTo(startX, y);
+        ctx.lineTo(width - 65, y);
+
+        ctx.stroke();
+
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = color;
+        ctx.font = "bold 11px Arial";
+
+        ctx.fillText(label, startX + 5, y - 5);
+
+    }
+
+    drawLevel(profile.poc, "#e53935", "POC", 1.8);
+
+    drawLevel(profile.vah, "#1976d2", "VAH", 1.4);
+
+    drawLevel(profile.val, "#00897b", "VAL", 1.4);
+
+}
+
+
+// =====================================================
+// UPDATE PROFILE
+// =====================================================
+
+function updateVolumeProfile(candles) {
+
+    historicalCandles = filterTodayCandles(candles);
+
+    volumeProfile = calculateVolumeProfile(historicalCandles);
+
+    if (!volumeProfile) {
+
+        document.getElementById("vpPOC").textContent = "N/A";
+        document.getElementById("vpVAH").textContent = "N/A";
+        document.getElementById("vpVAL").textContent = "N/A";
+
+        document.getElementById("vpStatus").textContent =
+            "No today's volume";
+
+        drawVolumeProfile();
+
+        return;
+
+    }
+
+    document.getElementById("vpPOC").textContent =
+        volumeProfile.poc.toFixed(2);
+
+    document.getElementById("vpVAH").textContent =
+        volumeProfile.vah.toFixed(2);
+
+    document.getElementById("vpVAL").textContent =
+        volumeProfile.val.toFixed(2);
+
+    document.getElementById("vpStatus").textContent =
+        historicalCandles.length + " candles";
+
+    drawVolumeProfile();
+
+    console.log("Today's Volume Profile:", volumeProfile);
+
+}
+
+
+// =====================================================
+// LOAD CHART DATA
+// =====================================================
+
+async function loadChart(resetView = false) {
 
     const params = new URLSearchParams({
-        security_id: "{{ security_id }}",
-        exchange_segment: "{{ exchange_segment }}",
-        interval: "1"
+
+        security_id: SECURITY_ID,
+
+        exchange_segment: EXCHANGE_SEGMENT,
+
+        interval: currentInterval
+
     });
 
     try {
 
-        console.log("Loading chart:", params.toString());
+        document.getElementById("chartStatus").textContent =
+            "Updating...";
 
         const response = await fetch(
             `/api/chart/history?${params.toString()}`
@@ -101,33 +740,161 @@ async function loadChart() {
 
         const result = await response.json();
 
-        console.log("Historical chart response:", result);
-
         if (!response.ok) {
-            console.error("Chart API Error:", result);
-            return;
+
+            throw new Error(
+                result.error || "Chart API returned " + response.status
+            );
+
         }
 
         if (!result.candles || result.candles.length === 0) {
-            console.warn("No historical candles received.");
+
+            document.getElementById("chartStatus").textContent =
+                "No data";
+
             return;
+
         }
 
-        candleSeries.setData(result.candles);
 
-        chart.timeScale().fitContent();
+        const candles = result.candles.sort((a, b) => {
 
-        console.log("Chart loaded successfully.");
+            return Number(a.time) - Number(b.time);
+
+        });
+
+
+        candleSeries.setData(candles);
+
+        updateVolumeProfile(candles);
+
+
+        if (resetView || firstLoad) {
+
+            chart.timeScale().fitContent();
+
+            firstLoad = false;
+
+        }
+
+
+        document.getElementById("chartStatus").textContent =
+            "Live refresh enabled";
 
     } catch (error) {
 
         console.error("Chart loading failed:", error);
 
+        document.getElementById("chartStatus").textContent =
+            "API Error";
+
     }
+
 }
 
-loadChart();
-    </script>
+
+// =====================================================
+// TIMEFRAME SWITCHING
+// =====================================================
+
+document.querySelectorAll(".tf-btn").forEach(button => {
+
+    button.addEventListener("click", () => {
+
+        const interval = button.dataset.interval;
+
+        if (currentInterval === interval) return;
+
+        // Update selected timeframe.
+        currentInterval = interval;
+
+        // Persist timeframe for this instrument.
+        localStorage.setItem(
+            TIMEFRAME_STORAGE_KEY,
+            currentInterval
+        );
+
+        // Update active button.
+        updateTimeframeButtons();
+
+        firstLoad = false;
+
+        // Reload chart using selected timeframe.
+        loadChart(true);
+
+    });
+
+});
+
+
+// =====================================================
+// AUTOMATIC PROFILE REFRESH
+// =====================================================
+
+function startAutoRefresh() {
+
+    if (refreshTimer) {
+        clearInterval(refreshTimer);
+    }
+
+    refreshTimer = setInterval(() => {
+
+        loadChart(false);
+
+    }, VP_CONFIG.refreshInterval);
+
+}
+
+
+// =====================================================
+// REDRAW ON CHART MOVEMENT
+// =====================================================
+
+chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+
+    drawVolumeProfile();
+
+});
+
+chart.timeScale().subscribeVisibleTimeRangeChange(() => {
+
+    drawVolumeProfile();
+
+});
+
+
+// =====================================================
+// RESIZE
+// =====================================================
+
+new ResizeObserver(() => {
+
+    chart.applyOptions({
+
+        width: chartElement.clientWidth,
+
+        height: chartElement.clientHeight
+
+    });
+
+    resizeCanvas();
+
+}).observe(chartElement);
+
+
+// =====================================================
+// START
+// =====================================================
+
+resizeCanvas();
+
+// Load using the restored timeframe.
+loadChart(true);
+
+startAutoRefresh();
+
+</script>
 
 </body>
 </html>
