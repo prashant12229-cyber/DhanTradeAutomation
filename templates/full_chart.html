@@ -197,11 +197,11 @@ const VP_CONFIG = {
     refreshInterval: 30000
 };
 
+
 // =====================================================
 // TIMEFRAME PERSISTENCE
 // =====================================================
 
-// Separate saved timeframe for each instrument and segment.
 const TIMEFRAME_STORAGE_KEY =
     `chart_timeframe_${EXCHANGE_SEGMENT}_${SECURITY_ID}`;
 
@@ -220,6 +220,7 @@ function getSavedTimeframe() {
 
 let currentInterval = getSavedTimeframe();
 
+
 function updateTimeframeButtons() {
 
     document.querySelectorAll(".tf-btn").forEach(button => {
@@ -233,8 +234,8 @@ function updateTimeframeButtons() {
 
 }
 
-// Restore the selected timeframe button immediately.
 updateTimeframeButtons();
+
 
 let historicalCandles = [];
 let volumeProfile = null;
@@ -578,7 +579,7 @@ function calculateVolumeProfile(candles) {
 
 
 // =====================================================
-// DRAW PROFILE
+// DRAW SESSION VOLUME PROFILE
 // =====================================================
 
 function drawVolumeProfile() {
@@ -588,7 +589,9 @@ function drawVolumeProfile() {
 
     ctx.clearRect(0, 0, width, height);
 
-    if (!volumeProfile) return;
+    if (!volumeProfile || !historicalCandles.length) {
+        return;
+    }
 
     const profile = volumeProfile;
 
@@ -596,33 +599,120 @@ function drawVolumeProfile() {
 
     if (maxVolume <= 0) return;
 
-    const maxBarWidth = width * VP_CONFIG.maxWidthPercent;
 
-    const startX = VP_CONFIG.leftPadding;
+    // -----------------------------------------------
+    // GET FIRST AND LAST SESSION CANDLE
+    // -----------------------------------------------
 
+    const firstCandle = historicalCandles[0];
+
+    const lastCandle =
+        historicalCandles[historicalCandles.length - 1];
+
+    const timeScale = chart.timeScale();
+
+
+    // X position of first candle of today's session.
+    const sessionStartX =
+        timeScale.timeToCoordinate(firstCandle.time);
+
+
+    // X position of latest candle.
+    const sessionEndX =
+        timeScale.timeToCoordinate(lastCandle.time);
+
+
+    if (
+        sessionStartX === null ||
+        sessionEndX === null ||
+        !Number.isFinite(sessionStartX) ||
+        !Number.isFinite(sessionEndX)
+    ) {
+        return;
+    }
+
+
+    // -----------------------------------------------
+    // CALCULATE CANDLE WIDTH
+    // -----------------------------------------------
+
+    let candleWidth = 1;
+
+    if (historicalCandles.length > 1) {
+
+        const previousCandle =
+            historicalCandles[historicalCandles.length - 2];
+
+        const previousX =
+            timeScale.timeToCoordinate(previousCandle.time);
+
+        if (
+            previousX !== null &&
+            Number.isFinite(previousX)
+        ) {
+
+            candleWidth = Math.max(
+                1,
+                Math.abs(sessionEndX - previousX)
+            );
+
+        }
+
+    }
+
+
+    // -----------------------------------------------
+    // DYNAMIC PROFILE WIDTH
+    // -----------------------------------------------
+
+    // Profile starts from the first session candle.
+    const startX = sessionStartX;
+
+
+    // Width grows as new candles arrive.
+    // Works with both 1-minute and 5-minute candles.
+    const maxBarWidth = Math.max(
+        candleWidth,
+        sessionEndX - sessionStartX + candleWidth
+    );
+
+
+    // -----------------------------------------------
+    // DRAW VOLUME PROFILE BARS
+    // -----------------------------------------------
 
     profile.bins.forEach((volume, index) => {
 
         const priceLow =
             profile.minPrice + index * profile.binSize;
 
-        const priceHigh = priceLow + profile.binSize;
+        const priceHigh =
+            priceLow + profile.binSize;
 
-        const y1 = candleSeries.priceToCoordinate(priceHigh);
-        const y2 = candleSeries.priceToCoordinate(priceLow);
+
+        const y1 =
+            candleSeries.priceToCoordinate(priceHigh);
+
+        const y2 =
+            candleSeries.priceToCoordinate(priceLow);
+
 
         if (y1 === null || y2 === null) return;
 
         const barHeight = Math.max(1, y2 - y1);
 
+
+        // Volume determines relative bar width.
         const barWidth =
             (volume / maxVolume) * maxBarWidth;
+
 
         const isPOC = index === profile.pocIndex;
 
         ctx.fillStyle = isPOC
             ? "rgba(229,57,53,0.90)"
             : "rgba(100,149,237,0.48)";
+
 
         ctx.fillRect(
             startX,
@@ -634,9 +724,14 @@ function drawVolumeProfile() {
     });
 
 
+    // -----------------------------------------------
+    // DRAW POC / VAH / VAL
+    // -----------------------------------------------
+
     function drawLevel(price, color, label, lineWidth) {
 
-        const y = candleSeries.priceToCoordinate(price);
+        const y =
+            candleSeries.priceToCoordinate(price);
 
         if (y === null) return;
 
@@ -644,9 +739,11 @@ function drawVolumeProfile() {
 
         ctx.strokeStyle = color;
         ctx.lineWidth = lineWidth;
+
         ctx.setLineDash([5, 3]);
 
         ctx.moveTo(startX, y);
+
         ctx.lineTo(width - 65, y);
 
         ctx.stroke();
@@ -654,11 +751,17 @@ function drawVolumeProfile() {
         ctx.setLineDash([]);
 
         ctx.fillStyle = color;
+
         ctx.font = "bold 11px Arial";
 
-        ctx.fillText(label, startX + 5, y - 5);
+        ctx.fillText(
+            label,
+            startX + 5,
+            y - 5
+        );
 
     }
+
 
     drawLevel(profile.poc, "#e53935", "POC", 1.8);
 
@@ -679,6 +782,7 @@ function updateVolumeProfile(candles) {
 
     volumeProfile = calculateVolumeProfile(historicalCandles);
 
+
     if (!volumeProfile) {
 
         document.getElementById("vpPOC").textContent = "N/A";
@@ -694,6 +798,7 @@ function updateVolumeProfile(candles) {
 
     }
 
+
     document.getElementById("vpPOC").textContent =
         volumeProfile.poc.toFixed(2);
 
@@ -705,6 +810,7 @@ function updateVolumeProfile(candles) {
 
     document.getElementById("vpStatus").textContent =
         historicalCandles.length + " candles";
+
 
     drawVolumeProfile();
 
@@ -734,11 +840,14 @@ async function loadChart(resetView = false) {
         document.getElementById("chartStatus").textContent =
             "Updating...";
 
+
         const response = await fetch(
             `/api/chart/history?${params.toString()}`
         );
 
+
         const result = await response.json();
+
 
         if (!response.ok) {
 
@@ -747,6 +856,7 @@ async function loadChart(resetView = false) {
             );
 
         }
+
 
         if (!result.candles || result.candles.length === 0) {
 
@@ -776,11 +886,17 @@ async function loadChart(resetView = false) {
 
             firstLoad = false;
 
+            // Redraw after chart finishes fitting.
+            requestAnimationFrame(() => {
+                drawVolumeProfile();
+            });
+
         }
 
 
         document.getElementById("chartStatus").textContent =
             "Live refresh enabled";
+
 
     } catch (error) {
 
@@ -806,8 +922,10 @@ document.querySelectorAll(".tf-btn").forEach(button => {
 
         if (currentInterval === interval) return;
 
+
         // Update selected timeframe.
         currentInterval = interval;
+
 
         // Persist timeframe for this instrument.
         localStorage.setItem(
@@ -815,10 +933,12 @@ document.querySelectorAll(".tf-btn").forEach(button => {
             currentInterval
         );
 
+
         // Update active button.
         updateTimeframeButtons();
 
         firstLoad = false;
+
 
         // Reload chart using selected timeframe.
         loadChart(true);
