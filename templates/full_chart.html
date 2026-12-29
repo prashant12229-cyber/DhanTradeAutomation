@@ -171,6 +171,8 @@ const VALID_INTERVALS = ["1", "5", "15", "25", "60"];
 const TIMEFRAME_STORAGE_KEY =
     `chart_timeframe_${EXCHANGE_SEGMENT}_${SECURITY_ID}`;
 
+const INDIA_TIMEZONE = "Asia/Kolkata";
+
 
 // =====================================================
 // STATE
@@ -186,9 +188,6 @@ if (!VALID_INTERVALS.includes(currentInterval)) {
 let allCandles = [];
 let sessionCandles = [];
 let volumeProfile = null;
-
-// The active session is determined from the latest candle,
-// not from the computer's current calendar date.
 let sessionDate = null;
 
 let firstLoad = true;
@@ -214,7 +213,65 @@ const sessionDateElement = document.getElementById("sessionDate");
 
 
 // =====================================================
-// INDIA DATE HELPERS
+// IST TIME FORMATTER
+// =====================================================
+
+// Converts Lightweight Charts timestamps to IST.
+// Original candle timestamps remain unchanged.
+
+function formatISTTime(time) {
+
+    let date;
+
+    if (typeof time === "number") {
+
+        // Unix timestamp in seconds.
+        date = new Date(time * 1000);
+
+    } else if (typeof time === "string") {
+
+        date = new Date(time);
+
+    } else if (time && time.year) {
+
+        // BusinessDay format.
+        const utcDate = new Date(Date.UTC(
+            time.year,
+            time.month - 1,
+            time.day
+        ));
+
+        return new Intl.DateTimeFormat("en-IN", {
+            timeZone: INDIA_TIMEZONE,
+            day: "2-digit",
+            month: "short",
+            year: "numeric"
+        }).format(utcDate);
+
+    } else {
+
+        return "";
+
+    }
+
+    if (isNaN(date.getTime())) {
+        return "";
+    }
+
+    return new Intl.DateTimeFormat("en-IN", {
+
+        timeZone: INDIA_TIMEZONE,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false
+
+    }).format(date);
+
+}
+
+
+// =====================================================
+// INDIA DATE HELPER
 // =====================================================
 
 function getIndiaDateFromTimestamp(timestamp) {
@@ -256,7 +313,7 @@ function getIndiaDateFromTimestamp(timestamp) {
     }
 
     const parts = new Intl.DateTimeFormat("en-GB", {
-        timeZone: "Asia/Kolkata",
+        timeZone: INDIA_TIMEZONE,
         year: "numeric",
         month: "2-digit",
         day: "2-digit"
@@ -286,6 +343,15 @@ const chart = LightweightCharts.createChart(chartElement, {
         textColor: "#333333"
     },
 
+    localization: {
+
+        locale: "en-IN",
+
+        // Crosshair time in IST.
+        timeFormatter: formatISTTime
+
+    },
+
     grid: {
         vertLines: { color: "#eeeeee" },
         horzLines: { color: "#eeeeee" }
@@ -297,9 +363,18 @@ const chart = LightweightCharts.createChart(chartElement, {
     },
 
     timeScale: {
+
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 5
+        rightOffset: 5,
+
+        // Bottom axis time in IST.
+        tickMarkFormatter: (time, tickMarkType, locale) => {
+
+            return formatISTTime(time);
+
+        }
+
     },
 
     crosshair: {
@@ -361,7 +436,9 @@ document.querySelectorAll(".tf-btn").forEach(button => {
 // =====================================================
 
 function getCandleIndiaDate(time) {
+
     return getIndiaDateFromTimestamp(time);
+
 }
 
 
@@ -372,41 +449,47 @@ function getCandleIndiaDate(time) {
 function filterTodayCandles(candles) {
 
     if (!candles || candles.length === 0) {
+
         sessionDate = null;
+
         return [];
+
     }
 
-    // Sort candles chronologically.
     const sorted = [...candles].sort(
         (a, b) => Number(a.time) - Number(b.time)
     );
 
-    // Find the latest candle with a valid India date.
     let latestSessionDate = null;
 
     for (let i = sorted.length - 1; i >= 0; i--) {
 
-        const candleDate = getCandleIndiaDate(sorted[i].time);
+        const candleDate =
+            getCandleIndiaDate(sorted[i].time);
 
         if (candleDate) {
+
             latestSessionDate = candleDate;
+
             break;
+
         }
 
     }
 
     if (!latestSessionDate) {
+
         sessionDate = null;
+
         return [];
+
     }
 
-    // Save the actual latest available trading session.
     sessionDate = latestSessionDate;
 
     sessionDateElement.textContent =
         "Session: " + sessionDate;
 
-    // Keep only candles belonging to that session.
     return sorted.filter(candle => {
 
         return getCandleIndiaDate(candle.time) === sessionDate;
@@ -429,7 +512,6 @@ function calculateVolumeProfile(candles) {
     let minPrice = Infinity;
     let maxPrice = -Infinity;
 
-    // Find session price range.
     candles.forEach(candle => {
 
         const low = Number(candle.low);
@@ -455,7 +537,6 @@ function calculateVolumeProfile(candles) {
         return null;
     }
 
-    // Handle a session where all candles have the same price.
     if (maxPrice === minPrice) {
 
         const padding = Math.max(
@@ -483,7 +564,6 @@ function calculateVolumeProfile(candles) {
 
     let validVolumeCandles = 0;
 
-    // Distribute each candle's volume across its price range.
     candles.forEach(candle => {
 
         const low = Number(candle.low);
@@ -502,7 +582,6 @@ function calculateVolumeProfile(candles) {
 
         validVolumeCandles++;
 
-        // Candle with no price range.
         if (high === low) {
 
             const index = Math.min(
@@ -516,6 +595,7 @@ function calculateVolumeProfile(candles) {
             bins[index] += volume;
 
             return;
+
         }
 
         const firstBin = Math.max(
@@ -562,9 +642,7 @@ function calculateVolumeProfile(candles) {
         return null;
     }
 
-    // -------------------------------------------------
     // POINT OF CONTROL
-    // -------------------------------------------------
 
     let pocIndex = 0;
 
@@ -576,9 +654,7 @@ function calculateVolumeProfile(candles) {
 
     }
 
-    // -------------------------------------------------
     // VALUE AREA - 70%
-    // -------------------------------------------------
 
     const targetVolume =
         totalVolume * VP_CONFIG.valueAreaPercent / 100;
@@ -690,10 +766,8 @@ function drawVolumeProfile() {
 
     if (maxVolume <= 0) return;
 
-    // First candle of the selected trading session.
     const firstCandle = sessionCandles[0];
 
-    // Latest candle of the selected trading session.
     const lastCandle =
         sessionCandles[sessionCandles.length - 1];
 
@@ -714,7 +788,6 @@ function drawVolumeProfile() {
         return;
     }
 
-    // Estimate candle width.
     let candleWidth = 5;
 
     if (sessionCandles.length > 1) {
@@ -739,18 +812,14 @@ function drawVolumeProfile() {
 
     }
 
-    // Profile starts at the first candle of the session.
     const startX = sessionStartX;
 
-    // Profile width expands as new candles arrive.
     const elapsedSessionWidth = Math.max(
         candleWidth,
         sessionEndX - sessionStartX + candleWidth
     );
 
-    // -------------------------------------------------
     // DRAW VOLUME BARS
-    // -------------------------------------------------
 
     profile.bins.forEach((volume, index) => {
 
@@ -779,7 +848,6 @@ function drawVolumeProfile() {
 
         const barHeight = Math.max(1, y2 - y1);
 
-        // Width proportional to volume.
         const barWidth =
             (volume / maxVolume) * elapsedSessionWidth;
 
@@ -798,9 +866,7 @@ function drawVolumeProfile() {
 
     });
 
-    // -------------------------------------------------
     // DRAW POC / VAH / VAL
-    // -------------------------------------------------
 
     function drawLevel(price, color, label, lineWidth) {
 
@@ -850,10 +916,8 @@ function drawVolumeProfile() {
 
 function updateVolumeProfile(candles) {
 
-    // Identify latest available trading session.
     sessionCandles = filterTodayCandles(candles);
 
-    // Recalculate the complete profile for that session.
     volumeProfile = calculateVolumeProfile(sessionCandles);
 
     if (!volumeProfile) {
@@ -875,12 +939,15 @@ function updateVolumeProfile(candles) {
         drawVolumeProfile();
 
         console.warn("Volume Profile unavailable:", {
+
             sessionDate,
             sessionCandles: sessionCandles.length,
             sampleCandles: sessionCandles.slice(0, 3)
+
         });
 
         return;
+
     }
 
     vpPOC.textContent =
@@ -935,7 +1002,6 @@ function updateVolumeProfile(candles) {
 
 async function loadChart(resetView = false) {
 
-    // Avoid overlapping refresh requests.
     if (requestInProgress) {
         return;
     }
@@ -980,9 +1046,7 @@ async function loadChart(resetView = false) {
 
         }
 
-        // -------------------------------------------------
         // VALIDATE AND SORT CANDLES
-        // -------------------------------------------------
 
         const sortedCandles = result.candles
 
@@ -1007,9 +1071,7 @@ async function loadChart(resetView = false) {
             .sort((a, b) => Number(a.time) - Number(b.time));
 
 
-        // -------------------------------------------------
         // REMOVE DUPLICATE TIMESTAMPS
-        // -------------------------------------------------
 
         const uniqueCandles = [];
 
@@ -1032,7 +1094,6 @@ async function loadChart(resetView = false) {
                     low: Number(candle.low),
                     close: Number(candle.close),
 
-                    // Missing volume is treated as zero.
                     volume: Number(candle.volume) || 0
 
                 });
@@ -1051,21 +1112,15 @@ async function loadChart(resetView = false) {
 
         allCandles = uniqueCandles;
 
-        // -------------------------------------------------
         // UPDATE CANDLE CHART
-        // -------------------------------------------------
 
         candleSeries.setData(allCandles);
 
-        // -------------------------------------------------
         // UPDATE VOLUME PROFILE
-        // -------------------------------------------------
 
         updateVolumeProfile(allCandles);
 
-        // -------------------------------------------------
         // INITIAL VIEW
-        // -------------------------------------------------
 
         if (resetView || firstLoad) {
 
@@ -1075,7 +1130,6 @@ async function loadChart(resetView = false) {
 
         }
 
-        // Draw again after chart coordinates update.
         requestAnimationFrame(() => {
 
             drawVolumeProfile();
