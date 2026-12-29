@@ -4,6 +4,62 @@
 
 {% block content %}
 
+<style>
+/* =====================================================
+   INDEX / STOCK DROPDOWN LIST VISIBILITY FIX
+   ===================================================== */
+
+/* Add clear vertical spacing between Index and Stock dropdowns */
+.stock-sidebar > .dropdown-container + .dropdown-container {
+    margin-top: 16px;
+}
+
+#index-dropdown-menu[hidden],
+#stock-dropdown-menu[hidden] {
+    display: none !important;
+}
+
+#index-dropdown-menu:not([hidden]),
+#stock-dropdown-menu:not([hidden]) {
+    display: block !important;
+}
+
+#index-instrument-list,
+#stock-instrument-list {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    width: 100%;
+    max-height: 360px;
+    min-height: 60px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    margin-top: 8px;
+}
+
+#index-instrument-list .instrument-option,
+#stock-instrument-list .instrument-option {
+    display: block !important;
+    visibility: visible !important;
+    width: 100%;
+    text-align: left;
+    cursor: pointer;
+}
+
+#index-instrument-list .instrument-category,
+#stock-instrument-list .instrument-category {
+    display: block !important;
+    visibility: visible !important;
+}
+
+#index-instrument-list .dropdown-status,
+#stock-instrument-list .dropdown-status {
+    display: block !important;
+    padding: 12px;
+}
+
+</style>
+
 <!-- ================================================= -->
 <!-- TOP HEADER                                        -->
 <!-- ================================================= -->
@@ -42,59 +98,43 @@
 
     <aside class="stock-sidebar">
 
-        <h3>Select Stock</h3>
+        <h3>Select Instrument</h3>
 
+        <!-- INDEX DROPDOWN -->
         <div class="dropdown-container">
-
-            <button
-                type="button"
-                id="dropdown-toggle"
-                class="dropdown-toggle">
-
-                <span id="dropdown-label">
-                    Select Stock / Index
-                </span>
-
+            <button type="button" id="index-dropdown-toggle" class="dropdown-toggle">
+                <span id="index-dropdown-label">Select Index</span>
                 <span class="dropdown-arrow">▼</span>
-
             </button>
 
-
-            <div
-                id="dropdown-menu"
-                class="dropdown-menu"
-                hidden>
-
-                <input
-                    type="text"
-                    id="stock-search"
-                    placeholder="Search Security ID, Symbol or Name..."
-                    autocomplete="off"
-                >
-
-                <div class="search-hint">
-                    Search by Security ID, Symbol or Name
+            <div id="index-dropdown-menu" class="dropdown-menu" hidden>
+                <input type="text" id="index-search"
+                       placeholder="Search Index..." autocomplete="off">
+                <div class="search-hint">Search Index by Security ID, Symbol or Name</div>
+                <div id="index-instrument-list" class="instrument-list">
+                    <p class="dropdown-status">Loading indices...</p>
                 </div>
-
-                <div
-                    id="instrument-list"
-                    class="instrument-list">
-
-                    <p class="dropdown-status">
-                        Loading instruments...
-                    </p>
-
-                </div>
-
             </div>
-
         </div>
 
-        <div
-            id="instrument-error"
-            class="instrument-error"
-            hidden>
+        <!-- STOCK DROPDOWN -->
+        <div class="dropdown-container">
+            <button type="button" id="stock-dropdown-toggle" class="dropdown-toggle">
+                <span id="stock-dropdown-label">Select Stock</span>
+                <span class="dropdown-arrow">▼</span>
+            </button>
+
+            <div id="stock-dropdown-menu" class="dropdown-menu" hidden>
+                <input type="text" id="stock-search"
+                       placeholder="Search Stock..." autocomplete="off">
+                <div class="search-hint">Search NSE / BSE stocks by Security ID, Symbol or Name</div>
+                <div id="stock-instrument-list" class="instrument-list">
+                    <p class="dropdown-status">Loading stocks...</p>
+                </div>
+            </div>
         </div>
+
+        <div id="instrument-error" class="instrument-error" hidden></div>
 
     </aside>
 
@@ -415,27 +455,22 @@ countdownInterval = setInterval(renderTimer, 1000);
 
 
 // =====================================================
-// DROPDOWN ELEMENTS
+// TWO DROPDOWN ELEMENTS
 // =====================================================
 
-const dropdownToggle =
-    document.getElementById("dropdown-toggle");
+const indexDropdownToggle = document.getElementById("index-dropdown-toggle");
+const indexDropdownMenu = document.getElementById("index-dropdown-menu");
+const indexDropdownLabel = document.getElementById("index-dropdown-label");
+const indexSearch = document.getElementById("index-search");
+const indexInstrumentList = document.getElementById("index-instrument-list");
 
-const dropdownMenu =
-    document.getElementById("dropdown-menu");
+const stockDropdownToggle = document.getElementById("stock-dropdown-toggle");
+const stockDropdownMenu = document.getElementById("stock-dropdown-menu");
+const stockDropdownLabel = document.getElementById("stock-dropdown-label");
+const stockSearch = document.getElementById("stock-search");
+const stockInstrumentList = document.getElementById("stock-instrument-list");
 
-const dropdownLabel =
-    document.getElementById("dropdown-label");
-
-const stockSearch =
-    document.getElementById("stock-search");
-
-const instrumentList =
-    document.getElementById("instrument-list");
-
-const instrumentError =
-    document.getElementById("instrument-error");
-
+const instrumentError = document.getElementById("instrument-error");
 
 let instruments = [];
 
@@ -445,17 +480,11 @@ let instruments = [];
 // =====================================================
 
 const highlightedIndices = [
-
     "NIFTY50",
-
     "SENSEX",
-
     "BANKNIFTY",
-
     "FINNIFTY",
-
     "MIDCPNIFTY"
-
 ];
 
 
@@ -464,18 +493,11 @@ const highlightedIndices = [
 // =====================================================
 
 function getValue(value) {
-
     return String(value ?? "").trim();
-
 }
 
-
 function normalizeInstrument(value) {
-
-    return getValue(value)
-        .toUpperCase()
-        .replace(/[\s_-]/g, "");
-
+    return getValue(value).toUpperCase().replace(/[\s_-]/g, "");
 }
 
 
@@ -484,53 +506,21 @@ function normalizeInstrument(value) {
 // =====================================================
 
 function isHighlightedIndex(item) {
-
     const symbol = normalizeInstrument(item.symbol);
-
     const name = normalizeInstrument(item.name);
 
     const aliases = {
-
-        "NIFTY50": [
-            "NIFTY50",
-            "NIFTY"
-        ],
-
-        "SENSEX": [
-            "SENSEX",
-            "BSESENSEX"
-        ],
-
-        "BANKNIFTY": [
-            "BANKNIFTY",
-            "NIFTYBANK"
-        ],
-
-        "FINNIFTY": [
-            "FINNIFTY",
-            "NIFTYFINANCIALSERVICES"
-        ],
-
-        "MIDCPNIFTY": [
-            "MIDCPNIFTY",
-            "NIFTYMIDCAP50",
-            "NIFTYMIDSELECT"
-        ]
-
+        "NIFTY50": ["NIFTY50", "NIFTY"],
+        "SENSEX": ["SENSEX", "BSESENSEX"],
+        "BANKNIFTY": ["BANKNIFTY", "NIFTYBANK"],
+        "FINNIFTY": ["FINNIFTY", "NIFTYFINANCIALSERVICES"],
+        "MIDCPNIFTY": ["MIDCPNIFTY", "NIFTYMIDCAP50", "NIFTYMIDSELECT"]
     };
 
-
     return highlightedIndices.some(index => {
-
         const possibleNames = aliases[index] || [index];
-
-        return (
-            possibleNames.includes(symbol) ||
-            possibleNames.includes(name)
-        );
-
+        return possibleNames.includes(symbol) || possibleNames.includes(name);
     });
-
 }
 
 
@@ -538,29 +528,37 @@ function isHighlightedIndex(item) {
 // DROPDOWN OPEN / CLOSE
 // =====================================================
 
-dropdownToggle.addEventListener("click", function() {
+function closeAllDropdowns() {
+    indexDropdownMenu.hidden = true;
+    stockDropdownMenu.hidden = true;
+}
 
-    dropdownMenu.hidden = !dropdownMenu.hidden;
-
-    if (!dropdownMenu.hidden) {
-
-        stockSearch.focus();
-
-        stockSearch.select();
-
+indexDropdownToggle.addEventListener("click", function(event) {
+    event.stopPropagation();
+    const shouldOpen = indexDropdownMenu.hidden;
+    closeAllDropdowns();
+    indexDropdownMenu.hidden = !shouldOpen;
+    if (shouldOpen) {
+        indexSearch.focus();
+        indexSearch.select();
     }
-
 });
 
+stockDropdownToggle.addEventListener("click", function(event) {
+    event.stopPropagation();
+    const shouldOpen = stockDropdownMenu.hidden;
+    closeAllDropdowns();
+    stockDropdownMenu.hidden = !shouldOpen;
+    if (shouldOpen) {
+        stockSearch.focus();
+        stockSearch.select();
+    }
+});
 
 document.addEventListener("click", function(event) {
-
     if (!event.target.closest(".dropdown-container")) {
-
-        dropdownMenu.hidden = true;
-
+        closeAllDropdowns();
     }
-
 });
 
 
@@ -569,225 +567,97 @@ document.addEventListener("click", function(event) {
 // =====================================================
 
 async function loadInstruments() {
-
-    instrumentList.innerHTML = `
-        <p class="dropdown-status">
-            Loading instruments...
-        </p>
-    `;
-
+    indexInstrumentList.innerHTML = '<p class="dropdown-status">Loading indices...</p>';
+    stockInstrumentList.innerHTML = '<p class="dropdown-status">Loading stocks...</p>';
     instrumentError.hidden = true;
 
     try {
-
-        const response = await fetch(
-            "/api/instruments",
-            { cache: "no-store" }
-        );
+        const response = await fetch("/api/instruments", { cache: "no-store" });
 
         if (!response.ok) {
-
             const errorData = await response.json().catch(() => ({}));
-
-            throw new Error(
-                errorData.error || "Unable to fetch Dhan instruments."
-            );
-
+            throw new Error(errorData.error || "Unable to fetch Dhan instruments.");
         }
 
         const data = await response.json();
-
         if (!Array.isArray(data)) {
-
             throw new Error("Invalid instrument API response.");
-
         }
 
         instruments = data;
 
-        console.log(
-            "Total Dhan instruments:",
-            instruments.length
-        );
+        console.log("Total Dhan instruments:", instruments.length);
+        console.log("Five major indices:", instruments.filter(isHighlightedIndex));
+        console.log("NSE/BSE stocks:", instruments.filter(isStockInstrument).length);
 
-        console.log(
-            "Five major indices:",
-            instruments.filter(isHighlightedIndex)
-        );
-
-        renderInstruments(instruments);
-
+        renderIndices(instruments);
+        renderStocks(instruments);
     }
-
-    catch(error) {
-
+    catch (error) {
         console.error(error);
-
         instrumentError.hidden = false;
-
         instrumentError.textContent = error.message;
-
-        instrumentList.innerHTML = "";
-
+        indexInstrumentList.innerHTML = "";
+        stockInstrumentList.innerHTML = "";
     }
-
 }
 
 
 // =====================================================
-// RENDER INSTRUMENTS
+// STOCK CATEGORY FILTER
 // =====================================================
 
-function renderInstruments(data) {
-
-    instrumentList.innerHTML = "";
-
-
-    // INDICES CATEGORY BUTTON
-
-    const indicesOption = document.createElement("button");
-
-    indicesOption.type = "button";
-
-    indicesOption.className = "indices-category-option";
-
-    indicesOption.textContent = "INDICES ★";
-
-    indicesOption.addEventListener("click", function() {
-
-        renderMajorIndices(data);
-
-    });
-
-    instrumentList.appendChild(indicesOption);
-
-
-    // NORMAL CATEGORIES
-
-    const categories = [
-
-        "NSE Stocks",
-
-        "NSE Indices",
-
-        "BSE Stocks",
-
-        "BSE Indices"
-
-    ];
-
-
-    categories.forEach(category => {
-
-        const items = data.filter(item => {
-
-            return (
-                getValue(item.category) === category &&
-                !isHighlightedIndex(item)
-            );
-
-        });
-
-        if (items.length === 0) return;
-
-
-        const heading = document.createElement("div");
-
-        heading.className = "instrument-category";
-
-        heading.textContent =
-            category + " (" + items.length + ")";
-
-        instrumentList.appendChild(heading);
-
-
-        items.forEach(item => {
-
-            createInstrumentOption(item);
-
-        });
-
-    });
-
-
-    if (!instrumentList.children.length) {
-
-        instrumentList.innerHTML = `
-            <p class="dropdown-status">
-                No instruments found.
-            </p>
-        `;
-
-    }
-
+function isStockInstrument(item) {
+    const category = getValue(item.category).toUpperCase();
+    return category === "NSE STOCKS" || category === "BSE STOCKS";
 }
 
 
 // =====================================================
-// DISPLAY FIVE MAJOR INDICES
+// RENDER INDEX DROPDOWN - ONLY FIVE INDICES
 // =====================================================
 
-function renderMajorIndices(data) {
-
-    instrumentList.innerHTML = "";
-
-
-    const heading = document.createElement("div");
-
-    heading.className =
-        "instrument-category major-indices-heading";
-
-    heading.textContent = "★ FIVE MAJOR INDICES";
-
-    instrumentList.appendChild(heading);
-
+function renderIndices(data) {
+    indexInstrumentList.innerHTML = "";
 
     const majorIndices = data.filter(isHighlightedIndex);
 
-
     if (majorIndices.length === 0) {
-
-        const empty = document.createElement("p");
-
-        empty.className = "dropdown-status";
-
-        empty.textContent =
-            "No major indices found in Dhan instrument master.";
-
-        instrumentList.appendChild(empty);
-
+        indexInstrumentList.innerHTML = '<p class="dropdown-status">No major indices found.</p>';
+        return;
     }
 
-    else {
-
-        majorIndices.forEach(item => {
-
-            createInstrumentOption(item, true);
-
-        });
-
-    }
+    majorIndices.forEach(item => createInstrumentOption(item, indexInstrumentList, true));
+}
 
 
-    // BACK BUTTON
+// =====================================================
+// RENDER STOCK DROPDOWN - NSE + BSE STOCKS ONLY
+// =====================================================
 
-    const backButton = document.createElement("button");
+function renderStocks(data) {
+    stockInstrumentList.innerHTML = "";
 
-    backButton.type = "button";
+    const stocks = data.filter(isStockInstrument);
 
-    backButton.className = "indices-back-option";
+    ["NSE Stocks", "BSE Stocks"].forEach(category => {
+        const items = stocks.filter(item =>
+            getValue(item.category).toUpperCase() === category.toUpperCase()
+        );
 
-    backButton.textContent =
-        "← Back to All Stocks / Indices";
+        if (items.length === 0) return;
 
-    backButton.addEventListener("click", function() {
+        const heading = document.createElement("div");
+        heading.className = "instrument-category";
+        heading.textContent = category + " (" + items.length + ")";
+        stockInstrumentList.appendChild(heading);
 
-        renderInstruments(instruments);
-
+        items.forEach(item => createInstrumentOption(item, stockInstrumentList, false));
     });
 
-    instrumentList.appendChild(backButton);
-
+    if (!stockInstrumentList.children.length) {
+        stockInstrumentList.innerHTML = '<p class="dropdown-status">No NSE/BSE stocks found.</p>';
+    }
 }
 
 
@@ -795,110 +665,75 @@ function renderMajorIndices(data) {
 // CREATE INSTRUMENT OPTION
 // =====================================================
 
-function createInstrumentOption(item, isMajorIndex = false) {
-
+function createInstrumentOption(item, container, isMajorIndex = false) {
     const option = document.createElement("button");
-
     option.type = "button";
-
     option.className = "instrument-option";
 
-
     const securityId = getValue(item.security_id);
-
     const symbol = getValue(item.symbol);
-
     const name = getValue(item.name);
 
+    option.textContent = securityId + " - " + (name || symbol);
 
-    // SECURITY ID FIRST
-
-    option.textContent =
-        securityId + " - " + (name || symbol);
-
-
-    if (isMajorIndex || isHighlightedIndex(item)) {
-
+    if (isMajorIndex) {
         option.classList.add("highlighted-index");
-
     }
 
-
     const details = document.createElement("span");
-
     details.className = "instrument-option-details";
-
-    details.textContent =
-        "Symbol: " + symbol +
-        " | " + getValue(item.exchange_segment);
-
+    details.textContent = "Symbol: " + symbol + " | " + getValue(item.exchange_segment);
     option.appendChild(details);
 
-
     option.addEventListener("click", function() {
-
         selectInstrument(item);
-
     });
 
-
-    instrumentList.appendChild(option);
-
+    container.appendChild(option);
 }
 
 
 // =====================================================
-// SEARCH INSTRUMENTS
+// COMMON SEARCH FUNCTION
+// =====================================================
+
+function matchesInstrument(item, query) {
+    if (!query) return true;
+
+    return [
+        item.security_id,
+        item.symbol,
+        item.name,
+        item.exchange,
+        item.exchange_segment,
+        item.category
+    ].some(value => getValue(value).toLowerCase().includes(query));
+}
+
+
+// =====================================================
+// INDEX SEARCH
+// =====================================================
+
+indexSearch.addEventListener("input", function() {
+    const query = this.value.trim().toLowerCase();
+    const filtered = instruments.filter(item =>
+        isHighlightedIndex(item) && matchesInstrument(item, query)
+    );
+    renderIndices(filtered);
+});
+
+
+// =====================================================
+// STOCK SEARCH
 // =====================================================
 
 stockSearch.addEventListener("input", function() {
-
     const query = this.value.trim().toLowerCase();
-
-    if (!query) {
-
-        renderInstruments(instruments);
-
-        return;
-
-    }
-
-
-    const filtered = instruments.filter(item => {
-
-        const securityId =
-            getValue(item.security_id).toLowerCase();
-
-        const symbol =
-            getValue(item.symbol).toLowerCase();
-
-        const name =
-            getValue(item.name).toLowerCase();
-
-        const exchange =
-            getValue(item.exchange).toLowerCase();
-
-        const segment =
-            getValue(item.exchange_segment).toLowerCase();
-
-        const category =
-            getValue(item.category).toLowerCase();
-
-
-        return (
-            securityId.includes(query) ||
-            symbol.includes(query) ||
-            name.includes(query) ||
-            exchange.includes(query) ||
-            segment.includes(query) ||
-            category.includes(query)
-        );
-
-    });
-
-
-    renderInstruments(filtered);
-
+    const filtered = instruments.filter(item =>
+        isStockInstrument(item) && matchesInstrument(item, query)
+    );
+    renderStocks(filtered);
 });
 
 
@@ -1632,12 +1467,17 @@ function selectInstrument(item) {
     const name = getValue(item.name);
 
 
-    dropdownLabel.textContent =
-        securityId + " - " + (name || symbol);
+    // Update the label in the dropdown from which the instrument was selected.
+    if (isHighlightedIndex(item)) {
+        indexDropdownLabel.textContent = name || symbol;
+        stockDropdownLabel.textContent = "Select Stock";
+    } else {
+        stockDropdownLabel.textContent = name || symbol;
+        indexDropdownLabel.textContent = "Select Index";
+    }
 
-
-    dropdownMenu.hidden = true;
-
+    closeAllDropdowns();
+    indexSearch.value = "";
     stockSearch.value = "";
 
 
