@@ -299,10 +299,53 @@ const chart = LightweightCharts.createChart(chartElement, {
 
     timeScale: {
         timeVisible: true,
-        secondsVisible: false
+        secondsVisible: false,
+
+        // Display chart time-axis labels in Indian Standard Time (IST).
+        // Candle timestamps remain unchanged (UTC epoch seconds).
+        tickMarkFormatter: (time, tickMarkType, locale) => {
+            return formatIndiaTime(time, tickMarkType);
+        }
+    },
+
+    localization: {
+        // Keep crosshair time display in IST as well.
+        timeFormatter: (time) => {
+            return formatIndiaTime(time, "time");
+        }
     }
 
 });
+
+// Convert Lightweight Charts time values to IST for display only.
+// Do not modify candle timestamps or chart data.
+function formatIndiaTime(time, tickMarkType) {
+    let date;
+
+    if (typeof time === "number") {
+        // Lightweight Charts numeric timestamps are Unix seconds (UTC).
+        date = new Date((time + 19800) * 1000);
+    } else if (typeof time === "string") {
+        // Business-day string values represent a calendar date.
+        date = new Date(time + "T00:00:00Z");
+    } else if (time && typeof time === "object" &&
+               Number.isFinite(time.year) &&
+               Number.isFinite(time.month) &&
+               Number.isFinite(time.day)) {
+        date = new Date(Date.UTC(time.year, time.month - 1, time.day));
+    } else {
+        return "";
+    }
+
+    if (Number.isNaN(date.getTime())) return "";
+
+    const options = tickMarkType === "time"
+        ? { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "UTC" }
+        : { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit",
+            hour12: false, timeZone: "UTC" };
+
+    return new Intl.DateTimeFormat("en-IN", options).format(date);
+}
 
 const candleSeries = chart.addCandlestickSeries();
 
