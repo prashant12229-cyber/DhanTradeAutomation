@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Lock
+from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
@@ -147,6 +148,20 @@ INSTRUMENT_CACHE_SECONDS = 21600
 
 market_feed = None
 active_feed_key = None
+
+
+# ==================================================
+# OPTION CHAIN MONITOR GLOBALS
+# ==================================================
+
+OPTION_CHAIN_REFRESH_SECONDS = 15
+OPTION_CHAIN_STRIKES_EACH_SIDE = 16
+OPTION_CHAIN_LOG_LOCK = Lock()
+
+option_chain_worker_lock = Lock()
+option_chain_worker_generation = 0
+option_chain_worker_key = None
+
 
 
 # ==================================================
@@ -863,6 +878,455 @@ def chart_history():
         }), 502
 
 
+
+# ==================================================
+# OPTION CHAIN FETCH + 15 SECOND LOGGER
+# ==================================================
+
+def get_option_chain_underlying_segment(instrument):
+    """
+    Return the underlying segment used by Dhan Option Chain APIs.
+    Dhan expects IDX_I for indices and NSE_EQ / BSE_EQ for equity underlyings.
+    These are intentionally NOT converted to NSE_FNO / BSE_FNO.
+    """
+    segment = str(
+        instrument.get("exchange_segment", "")
+    ).strip().upper()
+
+    if segment in ("IDX_I", "NSE_EQ", "BSE_EQ"):
+        return segment
+
+    raise RuntimeError(
+        f"Unsupported Dhan option-chain underlying segment: {segment!r}"
+    )
+
+
+def get_nearest_option_expiry(instrument):
+    """
+    Get the nearest active expiry date for the selected underlying.
+    Pass the actual underlying segment required by Dhan: IDX_I for indices,
+    NSE_EQ for NSE equity underlyings, and BSE_EQ for BSE equity underlyings.
+    """
+    if dhan_client is None:
+        raise RuntimeError("Dhan API client is not initialized.")
+
+    option_exchange_segment = get_option_chain_underlying_segment(instrument)
+
+    app.logger.info(
+        "Requesting Dhan expiry list: security_id=%s, under_exchange_segment=%s",
+        instrument["security_id"],
+        option_exchange_segment
+    )
+
+    response = dhan_client.expiry_list(
+        under_security_id=int(instrument["security_id"]),
+        under_exchange_segment=option_exchange_segment
+    )
+
+    if not isinstance(response, dict):
+        raise RuntimeError("Unexpected response from Dhan expiry-list API.")
+
+    if str(response.get("status", "")).lower() not in ("success", "ok"):
+        raise RuntimeError(
+            response.get("remarks")
+            or response.get("message")
+            or "Dhan expiry-list request failed."
+        )
+
+    expiry_dates = response.get("data") or []
+
+    # Some SDK/API response variants may wrap the expiry list in a dict.
+    if isinstance(expiry_dates, dict):
+        expiry_dates = (
+            expiry_dates.get("expiry")
+            or expiry_dates.get("expiry_dates")
+            or expiry_dates.get("data")
+            or []
+        )
+
+    if not isinstance(expiry_dates, (list, tuple)):
+        raise RuntimeError(
+            "Unexpected expiry-list data format from Dhan: "
+            f"{type(expiry_dates).__name__}"
+        )
+
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+    valid_expiries = []
+
+    for expiry_value in expiry_dates:
+        try:
+            expiry_text = str(expiry_value).strip()
+            expiry_date = None
+
+            # Standard Dhan format, with ISO datetime fallback.
+            try:
+                expiry_date = datetime.strptime(
+                    expiry_text[:10], "%Y-%m-%d"
+                ).date()
+            except ValueError:
+                for date_format in ("%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"):
+                    try:
+                        expiry_date = datetime.strptime(
+                            expiry_text, date_format
+                        ).date()
+                        break
+                    except ValueError:
+                        continue
+
+            if expiry_date is not None and expiry_date > today:
+                # Dhan option_chain() expects YYYY-MM-DD.
+                valid_expiries.append((
+                    expiry_date,
+                    expiry_date.strftime("%Y-%m-%d")
+                ))
+
+        except (TypeError, ValueError):
+            continue
+
+    if not valid_expiries:
+        app.logger.error(
+            "Dhan returned no usable future expiries. "
+            "Instrument=%s, underlying segment=%s, raw response=%r",
+            instrument.get("name") or instrument.get("symbol"),
+            option_exchange_segment,
+            response
+        )
+        raise RuntimeError(
+            "No active/future option expiry found for this instrument. "
+            "Check the underlying segment and raw Dhan response in logs."
+        )
+
+    valid_expiries.sort(key=lambda item: item[0])
+    return valid_expiries[0][1]
+
+
+def _option_number(option_data, field, default=0.0):
+    """Safely convert a raw Dhan option-chain field to float."""
+    if not isinstance(option_data, dict):
+        return default
+
+    try:
+        value = option_data.get(field, default)
+        return float(value if value is not None else default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _format_option_value(value, decimals=2):
+    try:
+        return f"{float(value):,.{decimals}f}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def fetch_and_log_option_chain(instrument, expiry):
+    """
+    Fetch the complete Dhan option chain, then log only ATM-16 to ATM+16.
+    Spot and strike selection are derived from the same Dhan response.
+    """
+    if dhan_client is None:
+        raise RuntimeError("Dhan API client is not initialized.")
+
+    option_exchange_segment = get_option_chain_underlying_segment(instrument)
+
+    response = dhan_client.option_chain(
+        under_security_id=int(instrument["security_id"]),
+        under_exchange_segment=option_exchange_segment,
+        expiry=expiry
+    )
+
+    if not isinstance(response, dict):
+        raise RuntimeError("Unexpected response from Dhan option-chain API.")
+
+    if str(response.get("status", "")).lower() not in ("success", "ok"):
+        raise RuntimeError(
+            response.get("remarks")
+            or response.get("message")
+            or "Dhan option-chain request failed."
+        )
+
+    # Dhan responses may be wrapped as either data.oc or data.data.oc.
+    # Unwrap the inner data object when the outer object does not contain "oc".
+    data = response.get("data") or {}
+    if not isinstance(data, dict):
+        raise RuntimeError("Dhan option-chain response has invalid data.")
+
+    if not isinstance(data.get("oc"), dict) and isinstance(data.get("data"), dict):
+        data = data["data"]
+
+    spot = _option_number(data, "last_price", default=None)
+    if spot is None or spot <= 0:
+        # Keep alternate names as defensive compatibility for response variants.
+        spot = _option_number(data, "spot", default=None)
+
+    option_chain = data.get("oc") or {}
+    if not isinstance(option_chain, dict) or not option_chain:
+        app.logger.error(
+            "Dhan option-chain response contains no strikes. "
+            "Instrument=%s, security_id=%s, segment=%s, expiry=%s, "
+            "response_keys=%s, data_keys=%s, raw_response=%r",
+            instrument.get("name") or instrument.get("symbol"),
+            instrument.get("security_id"),
+            option_exchange_segment,
+            expiry,
+            list(response.keys()),
+            list(data.keys()),
+            response
+        )
+        raise RuntimeError("Dhan returned an empty option chain.")
+
+    strikes = []
+    for strike_text in option_chain.keys():
+        try:
+            strikes.append(float(strike_text))
+        except (TypeError, ValueError):
+            continue
+
+    strikes = sorted(set(strikes))
+
+    if not strikes:
+        raise RuntimeError("No valid strike prices found in Dhan option chain.")
+
+    # The Dhan option-chain response's last_price is the underlying spot.
+    if spot is None or spot <= 0:
+        raise RuntimeError(
+            "Underlying spot price is missing from Dhan option-chain response."
+        )
+
+    atm_index = min(
+        range(len(strikes)),
+        key=lambda index: abs(strikes[index] - spot)
+    )
+
+    first_index = max(0, atm_index - OPTION_CHAIN_STRIKES_EACH_SIDE)
+    last_index = min(
+        len(strikes),
+        atm_index + OPTION_CHAIN_STRIKES_EACH_SIDE + 1
+    )
+    selected_strikes = strikes[first_index:last_index]
+
+    # Per-strike PCR = PE OI / CE OI. Also calculate total PCR for the
+    # displayed 33-strike window and print it in the log header.
+    total_ce_oi = 0.0
+    total_pe_oi = 0.0
+    rows = []
+
+    for strike in selected_strikes:
+        strike_key = next(
+            key for key in option_chain.keys()
+            if _safe_float(key) == strike
+        )
+        strike_data = option_chain.get(strike_key) or {}
+        ce = strike_data.get("ce") or {}
+        pe = strike_data.get("pe") or {}
+
+        ce_oi = _option_number(ce, "oi")
+        pe_oi = _option_number(pe, "oi")
+
+        # Dhan's Option Chain response provides previous_oi. Calculate
+        # OI change locally so the table does not depend on a non-standard
+        # oi_change response field.
+        ce_previous_oi = _option_number(ce, "previous_oi", default=0.0)
+        pe_previous_oi = _option_number(pe, "previous_oi", default=0.0)
+        ce_oi_change = ce_oi - ce_previous_oi
+        pe_oi_change = pe_oi - pe_previous_oi
+
+        ce_change_pct = (
+            (ce_oi_change / ce_previous_oi) * 100
+            if ce_previous_oi > 0 else 0.0
+        )
+        pe_change_pct = (
+            (pe_oi_change / pe_previous_oi) * 100
+            if pe_previous_oi > 0 else 0.0
+        )
+
+        total_ce_oi += ce_oi
+        total_pe_oi += pe_oi
+
+        rows.append({
+            "strike": strike,
+            "pcr": (pe_oi / ce_oi) if ce_oi > 0 else 0.0,
+            "ce_volume": _option_number(ce, "volume"),
+            "ce_oi_change": ce_oi_change,
+            "ce_change_pct": ce_change_pct,
+            "ce_oi_lakh": ce_oi / 100000,
+            "ce_ltp": _option_number(ce, "last_price"),
+            "ce_iv": _option_number(ce, "implied_volatility"),
+            "pe_ltp": _option_number(pe, "last_price"),
+            "pe_iv": _option_number(pe, "implied_volatility"),
+            "pe_oi_lakh": pe_oi / 100000,
+            "pe_change_pct": pe_change_pct,
+            "pe_oi_change": pe_oi_change,
+            "pe_volume": _option_number(pe, "volume"),
+        })
+
+    overall_pcr = (
+        total_pe_oi / total_ce_oi if total_ce_oi > 0 else 0.0
+    )
+
+    # Fixed-width CALLS | STRIKE | PUTS terminal table.
+    header = (
+        f"{'PCR':>7} {'CE VOL':>10} {'CE OI CHG':>11} "
+        f"{'CE CHG %':>9} {'CE OI(L)':>9} {'CE LTP':>9} "
+        f"{'CE IV':>7} | {'STRIKE':>10} | "
+        f"{'PE IV':>7} {'PE LTP':>9} {'PE OI(L)':>9} "
+        f"{'PE CHG %':>9} {'PE OI CHG':>11} {'PE VOL':>10}"
+    )
+    separator = "-" * len(header)
+
+    table_lines = [header, separator]
+
+    for row in rows:
+        table_lines.append(
+            f"{row['pcr']:>7.2f} "
+            f"{row['ce_volume']:>10,.0f} "
+            f"{row['ce_oi_change']:>11,.0f} "
+            f"{row['ce_change_pct']:>8.2f}% "
+            f"{row['ce_oi_lakh']:>9.2f} "
+            f"{row['ce_ltp']:>9.2f} "
+            f"{row['ce_iv']:>7.2f} | "
+            f"{row['strike']:>10,.2f} | "
+            f"{row['pe_iv']:>7.2f} "
+            f"{row['pe_ltp']:>9.2f} "
+            f"{row['pe_oi_lakh']:>9.2f} "
+            f"{row['pe_change_pct']:>8.2f}% "
+            f"{row['pe_oi_change']:>11,.0f} "
+            f"{row['pe_volume']:>10,.0f}"
+        )
+
+    table_lines.append(separator)
+
+    now_ist = datetime.now(ZoneInfo("Asia/Kolkata")).strftime(
+        "%Y-%m-%d %H:%M:%S IST"
+    )
+
+    log_text = (
+        "\n"
+        + "=" * len(header)
+        + f"\nOPTION CHAIN | {instrument.get('name') or instrument.get('symbol')}"
+        + f"\nSecurity ID: {instrument['security_id']}"
+        + f" | Segment: {instrument['exchange_segment']}"
+        + f" | Expiry: {expiry}"
+        + f"\nSpot: {spot:,.2f} | ATM: {strikes[atm_index]:,.2f}"
+        + f" | Range: {len(rows)} strikes "
+        + f"({OPTION_CHAIN_STRIKES_EACH_SIDE} below + ATM + "
+        f"{OPTION_CHAIN_STRIKES_EACH_SIDE} above, where available)"
+        + f"\nOverall PCR (displayed range): {overall_pcr:.2f}"
+        + f" | Refreshed: {now_ist}"
+        + "\n"
+        + "\n".join(table_lines)
+        + "\n"
+        + "=" * len(header)
+    )
+
+    with OPTION_CHAIN_LOG_LOCK:
+        app.logger.info("%s", log_text)
+
+    return {
+        "spot": spot,
+        "atm_strike": strikes[atm_index],
+        "expiry": expiry,
+        "rows": rows,
+        "overall_pcr": overall_pcr,
+    }
+
+
+def _safe_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def option_chain_refresh_worker(instrument, generation):
+    """
+    One background worker per currently opened Full Chart instrument.
+    It logs immediately, then repeats every 15 seconds.
+    """
+    expiry = None
+    instrument_label = (
+        instrument.get("name")
+        or instrument.get("symbol")
+        or instrument.get("security_id")
+    )
+
+    app.logger.info(
+        "Option Chain monitor started for %s. Refresh interval: %s seconds.",
+        instrument_label,
+        OPTION_CHAIN_REFRESH_SECONDS
+    )
+
+    while True:
+        with option_chain_worker_lock:
+            if generation != option_chain_worker_generation:
+                app.logger.info(
+                    "Option Chain monitor stopped for %s (instrument changed).",
+                    instrument_label
+                )
+                return
+
+        try:
+            today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+            # Resolve expiry at startup and again after that expiry has passed.
+            if expiry is None or datetime.strptime(
+                expiry, "%Y-%m-%d"
+            ).date() < today:
+                expiry = get_nearest_option_expiry(instrument)
+                app.logger.info(
+                    "Nearest option expiry for %s: %s",
+                    instrument_label,
+                    expiry
+                )
+
+            fetch_and_log_option_chain(instrument, expiry)
+
+        except Exception as error:
+            app.logger.exception(
+                "Option Chain refresh failed for %s: %s",
+                instrument_label,
+                error
+            )
+
+        socketio.sleep(OPTION_CHAIN_REFRESH_SECONDS)
+
+
+def start_option_chain_monitor(instrument):
+    """
+    Start/reuse the option-chain background monitor for the selected chart.
+    Opening the same instrument in another tab does not create another poller.
+    """
+    global option_chain_worker_generation
+    global option_chain_worker_key
+
+    if dhan_client is None:
+        app.logger.warning(
+            "Option Chain monitor not started: Dhan client is unavailable."
+        )
+        return
+
+    worker_key = (
+        str(instrument.get("security_id", "")),
+        str(instrument.get("exchange_segment", ""))
+    )
+
+    with option_chain_worker_lock:
+        if option_chain_worker_key == worker_key:
+            return
+
+        option_chain_worker_generation += 1
+        generation = option_chain_worker_generation
+        option_chain_worker_key = worker_key
+
+    socketio.start_background_task(
+        option_chain_refresh_worker,
+        dict(instrument),
+        generation
+    )
+
+
+
 # ==================================================
 # LIVE FEED EXCHANGE MAPPING
 # ==================================================
@@ -1297,6 +1761,9 @@ def full_chart():
         app.logger.info(
             "=========================================="
         )
+
+        # Start the 15-second Option Chain logger for this Full Chart instrument.
+        start_option_chain_monitor(instrument)
 
         return render_template(
             "full_chart.html",
