@@ -69,7 +69,7 @@
 
         #chart {
             width: 100%;
-            height: calc(100vh - 52px);
+            height: calc(100vh - 110px);
             position: relative;
         }
 
@@ -100,12 +100,65 @@
         .vah { color: #1976d2; font-weight: bold; }
         .val { color: #00897b; font-weight: bold; }
 
-        .session-info, .status {
+        .session-info, .status, .expiry-info {
             font-size: 11px;
             color: #666;
         }
 
         .status { color: #00897b; }
+
+        .expiry-info {
+            color: #1565c0;
+            font-weight: 600;
+            padding: 3px 8px;
+            border: 1px solid #bbdefb;
+            border-radius: 4px;
+            background: #e3f2fd;
+        }
+
+        .levels-panel {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            flex-wrap: wrap;
+            padding: 7px 12px;
+            background: #f7faf7;
+            border-bottom: 1px solid #dfe7df;
+            font-size: 12px;
+            color: #333;
+        }
+
+        .level-item {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        .level-label {
+            color: #555;
+            font-weight: bold;
+        }
+
+        .level-value {
+            color: #16803c;
+            font-weight: bold;
+            min-width: 58px;
+        }
+
+        .expiry-value {
+            color: #1565c0;
+            font-weight: bold;
+            min-width: 90px;
+        }
+
+        .level-countdown {
+            color: #555;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .level-state {
+            color: #777;
+        }
     </style>
 </head>
 
@@ -128,6 +181,16 @@
     </div>
 
     <div class="header-right">
+        {% if nearest_expiry %}
+        <span class="expiry-info" id="nearestExpiry">
+            Expiry: {{ nearest_expiry }}
+        </span>
+        {% else %}
+        <span class="expiry-info" id="nearestExpiry">
+            Expiry: Loading...
+        </span>
+        {% endif %}
+
         <span class="session-info" id="sessionDate">Session: Waiting...</span>
         <span class="status" id="chartStatus">Loading...</span>
 
@@ -136,6 +199,40 @@
         </button>
     </div>
 
+</div>
+
+<div class="levels-panel">
+    <div class="level-item">
+        <span class="level-label">EXPIRY:</span>
+        <span class="expiry-value" id="optionExpiry">Loading...</span>
+    </div>
+    <div class="level-item">
+        <span class="level-label">SPOT:</span>
+        <span id="optionSpot">--</span>
+    </div>
+    <div class="level-item">
+        <span class="level-label">SUPPORT:</span>
+        <span class="level-value" id="optionSupport">Building...</span>
+    </div>
+    <div class="level-item">
+        <span class="level-label">RESISTANCE:</span>
+        <span class="level-value" id="optionResistance">Building...</span>
+    </div>
+    <div class="level-item">
+        <span class="level-label">EXT S:</span>
+        <span class="level-value" id="optionExtSupport" style="color:#0d9488;">--</span>
+    </div>
+    <div class="level-item">
+        <span class="level-label">EXT R:</span>
+        <span class="level-value" id="optionExtResistance" style="color:#c2410c;">--</span>
+    </div>
+    <div class="level-item">
+        <span class="level-label">NEXT REFRESH:</span>
+        <span class="level-countdown" id="optionCountdown">15s</span>
+    </div>
+    <div class="level-item">
+        <span class="level-state" id="optionStatus">Connecting to Option Chain...</span>
+    </div>
 </div>
 
 <div id="chart">
@@ -896,6 +993,7 @@ function drawVolumeProfile() {
     drawLevel(profile.vah, "#1976d2", "VAH", 1.4);
     drawLevel(profile.val, "#00897b", "VAL", 1.4);
 
+    drawExtensionLines();
 }
 
 
@@ -1317,6 +1415,264 @@ resizeObserver.observe(chartElement);
 
 
 // =====================================================
+// OPTION CHAIN SUPPORT / RESISTANCE
+// =====================================================
+
+const OPTION_LEVELS_REFRESH_MS = 15000;
+
+let optionLevelsTimer = null;
+let optionCountdownTimer = null;
+let optionSecondsRemaining = 15;
+
+let supportPriceLine = null;
+let resistancePriceLine = null;
+
+const optionExpiryElement = document.getElementById("optionExpiry");
+const optionSpotElement = document.getElementById("optionSpot");
+const optionSupportElement = document.getElementById("optionSupport");
+const optionResistanceElement = document.getElementById("optionResistance");
+const optionExtSupportElement = document.getElementById("optionExtSupport");
+const optionExtResistanceElement = document.getElementById("optionExtResistance");
+const optionCountdownElement = document.getElementById("optionCountdown");
+const optionStatusElement = document.getElementById("optionStatus");
+
+
+function formatOptionPrice(value) {
+    const number = Number(value);
+    return value !== null && value !== undefined && Number.isFinite(number)
+        ? number.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+        : "--";
+}
+
+
+function formatExpiryDate(value) {
+    if (value === null || value === undefined || String(value).trim() === "") {
+        return "--";
+    }
+    try {
+        const raw = String(value).trim();
+        const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        let date;
+        if (match) {
+            date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+        } else {
+            date = new Date(raw);
+        }
+        if (isNaN(date.getTime())) return raw;
+        return date.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+    } catch (error) {
+        return String(value);
+    }
+}
+
+
+function replaceOptionPriceLines(support, resistance) {
+    if (supportPriceLine) {
+        candleSeries.removePriceLine(supportPriceLine);
+        supportPriceLine = null;
+    }
+    if (resistancePriceLine) {
+        candleSeries.removePriceLine(resistancePriceLine);
+        resistancePriceLine = null;
+    }
+
+    const supportValue = support === null || support === undefined ? NaN : Number(support);
+    const resistanceValue = resistance === null || resistance === undefined ? NaN : Number(resistance);
+
+    if (Number.isFinite(supportValue) && supportValue > 0) {
+        supportPriceLine = candleSeries.createPriceLine({
+            price: supportValue,
+            color: "#16a34a",
+            lineWidth: 2,
+            lineStyle: LightweightCharts.LineStyle.Solid,
+            axisLabelVisible: true,
+            title: "SUPPORT"
+        });
+    }
+
+    if (Number.isFinite(resistanceValue) && resistanceValue > 0) {
+        resistancePriceLine = candleSeries.createPriceLine({
+            price: resistanceValue,
+            color: "#dc2626",
+            lineWidth: 2,
+            lineStyle: LightweightCharts.LineStyle.Solid,
+            axisLabelVisible: true,
+            title: "RESISTANCE"
+        });
+    }
+}
+
+// Store extension levels for half-screen canvas drawing
+let extensionSupportLevel = null;
+let extensionResistanceLevel = null;
+
+function drawExtensionLines() {
+    if (!volumeProfile || sessionCandles.length === 0) return;
+
+    const width = chartElement.clientWidth;
+    const halfWidth = width / 2;
+
+    function drawHalfLine(price, color, label) {
+        if (price == null || !Number.isFinite(Number(price)) || Number(price) <= 0) return;
+        const y = candleSeries.priceToCoordinate(Number(price));
+        if (y === null || !Number.isFinite(y)) return;
+
+        ctx.beginPath();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.moveTo(0, y);
+        ctx.lineTo(halfWidth, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = color;
+        ctx.font = "bold 10px Arial";
+        ctx.fillText(label, 6, y - 4);
+    }
+
+    drawHalfLine(extensionSupportLevel, "#0d9488", "EXT SUPPORT");
+    drawHalfLine(extensionResistanceLevel, "#c2410c", "EXT RESISTANCE");
+}
+
+
+function applyOptionChainUpdate(payload) {
+    if (!payload) return;
+
+    if (payload.security_id !== undefined && String(payload.security_id) !== SECURITY_ID) return;
+    if (payload.exchange_segment !== undefined && String(payload.exchange_segment) !== EXCHANGE_SEGMENT) return;
+
+    const expiryValue = payload.expiry ?? payload.option_expiry ?? payload.nearest_expiry ?? null;
+    if (expiryValue) {
+        optionExpiryElement.textContent = formatExpiryDate(expiryValue);
+    } else if (payload.status === "error" || payload.success === false) {
+        optionExpiryElement.textContent = "Unavailable";
+    } else {
+        optionExpiryElement.textContent = "--";
+    }
+
+    optionSpotElement.textContent = formatOptionPrice(payload.spot);
+    optionSupportElement.textContent = formatOptionPrice(payload.support);
+    optionResistanceElement.textContent = formatOptionPrice(payload.resistance);
+
+    if (optionExtSupportElement) {
+        optionExtSupportElement.textContent = formatOptionPrice(payload.extension_support);
+    }
+    if (optionExtResistanceElement) {
+        optionExtResistanceElement.textContent = formatOptionPrice(payload.extension_resistance);
+    }
+
+    extensionSupportLevel = payload.extension_support;
+    extensionResistanceLevel = payload.extension_resistance;
+
+    replaceOptionPriceLines(payload.support, payload.resistance);
+    drawVolumeProfile();
+
+    if (payload.status === "error" || payload.success === false) {
+        optionStatusElement.textContent = payload.message || payload.error || "Option chain refresh failed";
+    } else if (payload.status === "waiting") {
+        optionStatusElement.textContent = payload.message || "Waiting for option chain...";
+    } else {
+        const supportState = payload.support == null ? "Support not confirmed" : "Support confirmed";
+        const resistanceState = payload.resistance == null ? "Resistance not confirmed" : "Resistance confirmed";
+        optionStatusElement.textContent = `${payload.message || "Updated"} | ${supportState} | ${resistanceState}`;
+    }
+
+    if (payload.updated_at) {
+        optionStatusElement.title = "Updated: " + payload.updated_at;
+    }
+}
+
+
+async function loadOptionChainLevels() {
+    const params = new URLSearchParams({
+        security_id: SECURITY_ID,
+        exchange_segment: EXCHANGE_SEGMENT
+    });
+
+    try {
+        const response = await fetch(`/api/chart/levels?${params.toString()}`, { cache: "no-store" });
+        const payload = await response.json();
+
+        if (!response.ok) {
+            throw new Error(payload.error || payload.message || `Levels API returned ${response.status}`);
+        }
+
+        console.log("Option Chain Levels:", payload);
+        applyOptionChainUpdate(payload);
+
+    } catch (error) {
+        console.error("Option-chain levels request failed:", error);
+        optionStatusElement.textContent = "Unable to load option-chain levels";
+    }
+}
+
+
+function startOptionChainLevelsRefresh() {
+    if (optionLevelsTimer) clearInterval(optionLevelsTimer);
+    if (optionCountdownTimer) clearInterval(optionCountdownTimer);
+
+    loadOptionChainLevels();
+    optionSecondsRemaining = 15;
+    optionCountdownElement.textContent = "15s";
+
+    optionLevelsTimer = setInterval(() => {
+        loadOptionChainLevels();
+        optionSecondsRemaining = 15;
+    }, OPTION_LEVELS_REFRESH_MS);
+
+    optionCountdownTimer = setInterval(() => {
+        optionSecondsRemaining = Math.max(0, optionSecondsRemaining - 1);
+        optionCountdownElement.textContent = optionSecondsRemaining + "s";
+    }, 1000);
+}
+
+
+// =====================================================
+// NEAREST EXPIRY FALLBACK
+// =====================================================
+
+async function loadNearestExpiry() {
+    const el = document.getElementById("nearestExpiry");
+    if (!el) return;
+
+    const current = (el.textContent || "").trim();
+    if (current && !current.includes("N/A") && !current.includes("Loading") && !current.includes("Error")) {
+        return;
+    }
+
+    el.textContent = "Expiry: Loading...";
+
+    try {
+        const params = new URLSearchParams({
+            security_id: SECURITY_ID,
+            exchange_segment: EXCHANGE_SEGMENT
+        });
+
+        const resp = await fetch("/api/option-expiry?" + params.toString(), {
+            credentials: "same-origin"
+        });
+
+        const data = await resp.json();
+
+        if (resp.ok && data.expiry) {
+            el.textContent = "Expiry: " + data.expiry;
+            console.log("Nearest expiry:", data.expiry);
+        } else {
+            const msg = data.error || ("HTTP " + resp.status);
+            el.textContent = "Expiry: Error";
+            el.title = msg;
+            console.warn("Expiry API failed:", msg, data);
+        }
+    } catch (err) {
+        el.textContent = "Expiry: Error";
+        el.title = String(err);
+        console.error("Expiry fetch failed:", err);
+    }
+}
+
+
+// =====================================================
 // START
 // =====================================================
 
@@ -1327,6 +1683,10 @@ loadChart(true);
 startAutoRefresh();
 
 connectLiveFeed();
+
+loadNearestExpiry();
+
+startOptionChainLevelsRefresh();
 
 </script>
 
