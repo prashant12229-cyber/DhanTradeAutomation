@@ -911,94 +911,121 @@ def get_nearest_option_expiry(instrument):
         raise RuntimeError("Dhan API client is not initialized.")
 
     option_exchange_segment = get_option_chain_underlying_segment(instrument)
+    security_id = int(instrument["security_id"])
 
     app.logger.info(
         "Requesting Dhan expiry list: security_id=%s, under_exchange_segment=%s",
-        instrument["security_id"],
+        security_id,
         option_exchange_segment
     )
 
     response = dhan_client.expiry_list(
-        under_security_id=int(instrument["security_id"]),
+        under_security_id=security_id,
         under_exchange_segment=option_exchange_segment
     )
 
-    if not isinstance(response, dict):
-        raise RuntimeError("Unexpected response from Dhan expiry-list API.")
+    app.logger.info(
+        "Dhan expiry_list raw response type=%s keys=%s",
+        type(response).__name__,
+        list(response.keys()) if isinstance(response, dict) else "N/A"
+    )
 
-    if str(response.get("status", "")).lower() not in ("success", "ok"):
+    if not isinstance(response, dict):
         raise RuntimeError(
-            response.get("remarks")
-            or response.get("message")
-            or "Dhan expiry-list request failed."
+            f"Unexpected response from Dhan expiry-list API: {type(response).__name__}"
         )
 
-    expiry_dates = response.get("data") or []
+    status = str(response.get("status", "")).lower()
+    if status not in ("success", "ok", ""):
+        app.logger.warning(
+            "Dhan expiry_list non-success status=%s remarks=%s",
+            status,
+            response.get("remarks") or response.get("message")
+        )
 
-    # Some SDK/API response variants may wrap the expiry list in a dict.
+    # Extract expiry dates from various possible response shapes.
+    # Dhan SDK returns: {"status":"success","data":{"data":["2027-01-05",...],"status":"success"}}
+    expiry_dates = response.get("data") or response.get("expiry") or response.get("expiry_dates") or []
+
     if isinstance(expiry_dates, dict):
         expiry_dates = (
-            expiry_dates.get("expiry")
+            expiry_dates.get("data")
+            or expiry_dates.get("expiry")
             or expiry_dates.get("expiry_dates")
-            or expiry_dates.get("data")
+            or list(expiry_dates.values())
             or []
         )
 
+    # One more level of nesting safety
+    if isinstance(expiry_dates, dict):
+        expiry_dates = expiry_dates.get("data") or list(expiry_dates.values()) or []
+
     if not isinstance(expiry_dates, (list, tuple)):
+        app.logger.error(
+            "Unexpected expiry-list data format. type=%s value=%r",
+            type(expiry_dates).__name__,
+            expiry_dates
+        )
         raise RuntimeError(
-            "Unexpected expiry-list data format from Dhan: "
-            f"{type(expiry_dates).__name__}"
+            f"Unexpected expiry-list data format from Dhan: {type(expiry_dates).__name__}"
         )
 
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
-
     valid_expiries = []
 
     for expiry_value in expiry_dates:
         try:
             expiry_text = str(expiry_value).strip()
+            if not expiry_text:
+                continue
+
             expiry_date = None
 
-            # Standard Dhan format, with ISO datetime fallback.
-            try:
-                expiry_date = datetime.strptime(
-                    expiry_text[:10], "%Y-%m-%d"
-                ).date()
-            except ValueError:
-                for date_format in ("%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"):
-                    try:
-                        expiry_date = datetime.strptime(
-                            expiry_text, date_format
-                        ).date()
-                        break
-                    except ValueError:
-                        continue
+            # Try common date formats
+            for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"):
+                try:
+                    expiry_date = datetime.strptime(expiry_text[:10], fmt[:10] if len(fmt) > 10 else fmt).date()
+                    break
+                except ValueError:
+                    continue
 
-            if expiry_date is not None and expiry_date > today:
-                # Dhan option_chain() expects YYYY-MM-DD.
+            # Also try full ISO parse
+            if expiry_date is None:
+                try:
+                    expiry_date = datetime.fromisoformat(expiry_text.replace("Z", "+00:00")).date()
+                except ValueError:
+                    pass
+
+            if expiry_date is not None and expiry_date >= today:
                 valid_expiries.append((
                     expiry_date,
                     expiry_date.strftime("%Y-%m-%d")
                 ))
 
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, AttributeError):
             continue
 
     if not valid_expiries:
         app.logger.error(
             "Dhan returned no usable future expiries. "
-            "Instrument=%s, underlying segment=%s, raw response=%r",
+            "Instrument=%s, underlying segment=%s, raw data=%r",
             instrument.get("name") or instrument.get("symbol"),
             option_exchange_segment,
-            response
+            expiry_dates[:5] if expiry_dates else None
         )
         raise RuntimeError(
-            "No active/future option expiry found for this instrument. "
-            "Check the underlying segment and raw Dhan response in logs."
+            "No active/future option expiry found for this instrument."
         )
 
     valid_expiries.sort(key=lambda item: item[0])
-    return valid_expiries[0][1]
+    nearest = valid_expiries[0][1]
+
+    app.logger.info(
+        "Nearest expiry resolved: %s (from %d candidates)",
+        nearest,
+        len(valid_expiries)
+    )
+    return nearest
 
 
 def _option_number(option_data, field, default=0.0):
@@ -1693,6 +1720,34 @@ def logout():
 # FULL SCREEN CHART
 # ======================================================
 
+@app.route("/api/option-expiry")
+def api_option_expiry():
+    """Return the nearest option expiry for the given instrument."""
+    if not session.get("username"):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    security_id = request.args.get("security_id", "").strip()
+    exchange_segment = request.args.get("exchange_segment", "").strip()
+
+    if not security_id or not exchange_segment:
+        return jsonify({"error": "security_id and exchange_segment required"}), 400
+
+    if dhan_client is None:
+        return jsonify({"error": "Dhan API not configured"}), 503
+
+    try:
+        instrument = find_instrument(security_id, exchange_segment)
+        if instrument is None:
+            return jsonify({"error": "Instrument not found"}), 404
+
+        nearest = get_nearest_option_expiry(instrument)
+        return jsonify({"expiry": nearest})
+
+    except Exception as exc:
+        app.logger.exception("API option-expiry failed")
+        return jsonify({"error": str(exc)}), 500
+
+
 @app.route("/chart/full", methods=["GET"])
 def full_chart():
 
@@ -1765,14 +1820,34 @@ def full_chart():
         # Start the 15-second Option Chain logger for this Full Chart instrument.
         start_option_chain_monitor(instrument)
 
+        # Resolve nearest option expiry so the full chart can display it.
+        nearest_expiry = None
+        try:
+            if dhan_client is not None:
+                nearest_expiry = get_nearest_option_expiry(instrument)
+                app.logger.info(
+                    "Nearest expiry for full chart %s: %s",
+                    instrument_name,
+                    nearest_expiry
+                )
+            else:
+                app.logger.warning(
+                    "Skipping nearest expiry: Dhan client not initialized."
+                )
+        except Exception as exc:
+            app.logger.exception(
+                "Unable to resolve nearest option expiry for full chart: %s",
+                exc
+            )
+
         return render_template(
             "full_chart.html",
             instrument=instrument,
             instrument_name=instrument_name,
             security_id=security_id,
-            exchange_segment=exchange_segment
+            exchange_segment=exchange_segment,
+            nearest_expiry=nearest_expiry or ""
         )
-
     except Exception:
 
         app.logger.exception(
