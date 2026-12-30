@@ -911,94 +911,121 @@ def get_nearest_option_expiry(instrument):
         raise RuntimeError("Dhan API client is not initialized.")
 
     option_exchange_segment = get_option_chain_underlying_segment(instrument)
+    security_id = int(instrument["security_id"])
 
     app.logger.info(
         "Requesting Dhan expiry list: security_id=%s, under_exchange_segment=%s",
-        instrument["security_id"],
+        security_id,
         option_exchange_segment
     )
 
     response = dhan_client.expiry_list(
-        under_security_id=int(instrument["security_id"]),
+        under_security_id=security_id,
         under_exchange_segment=option_exchange_segment
     )
 
-    if not isinstance(response, dict):
-        raise RuntimeError("Unexpected response from Dhan expiry-list API.")
+    app.logger.info(
+        "Dhan expiry_list raw response type=%s keys=%s",
+        type(response).__name__,
+        list(response.keys()) if isinstance(response, dict) else "N/A"
+    )
 
-    if str(response.get("status", "")).lower() not in ("success", "ok"):
+    if not isinstance(response, dict):
         raise RuntimeError(
-            response.get("remarks")
-            or response.get("message")
-            or "Dhan expiry-list request failed."
+            f"Unexpected response from Dhan expiry-list API: {type(response).__name__}"
         )
 
-    expiry_dates = response.get("data") or []
+    status = str(response.get("status", "")).lower()
+    if status not in ("success", "ok", ""):
+        app.logger.warning(
+            "Dhan expiry_list non-success status=%s remarks=%s",
+            status,
+            response.get("remarks") or response.get("message")
+        )
 
-    # Some SDK/API response variants may wrap the expiry list in a dict.
+    # Extract expiry dates from various possible response shapes.
+    # Dhan SDK returns: {"status":"success","data":{"data":["2027-01-05",...],"status":"success"}}
+    expiry_dates = response.get("data") or response.get("expiry") or response.get("expiry_dates") or []
+
     if isinstance(expiry_dates, dict):
         expiry_dates = (
-            expiry_dates.get("expiry")
+            expiry_dates.get("data")
+            or expiry_dates.get("expiry")
             or expiry_dates.get("expiry_dates")
-            or expiry_dates.get("data")
+            or list(expiry_dates.values())
             or []
         )
 
+    # One more level of nesting safety
+    if isinstance(expiry_dates, dict):
+        expiry_dates = expiry_dates.get("data") or list(expiry_dates.values()) or []
+
     if not isinstance(expiry_dates, (list, tuple)):
+        app.logger.error(
+            "Unexpected expiry-list data format. type=%s value=%r",
+            type(expiry_dates).__name__,
+            expiry_dates
+        )
         raise RuntimeError(
-            "Unexpected expiry-list data format from Dhan: "
-            f"{type(expiry_dates).__name__}"
+            f"Unexpected expiry-list data format from Dhan: {type(expiry_dates).__name__}"
         )
 
     today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
-
     valid_expiries = []
 
     for expiry_value in expiry_dates:
         try:
             expiry_text = str(expiry_value).strip()
+            if not expiry_text:
+                continue
+
             expiry_date = None
 
-            # Standard Dhan format, with ISO datetime fallback.
-            try:
-                expiry_date = datetime.strptime(
-                    expiry_text[:10], "%Y-%m-%d"
-                ).date()
-            except ValueError:
-                for date_format in ("%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"):
-                    try:
-                        expiry_date = datetime.strptime(
-                            expiry_text, date_format
-                        ).date()
-                        break
-                    except ValueError:
-                        continue
+            # Try common date formats
+            for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d"):
+                try:
+                    expiry_date = datetime.strptime(expiry_text[:10], fmt[:10] if len(fmt) > 10 else fmt).date()
+                    break
+                except ValueError:
+                    continue
 
-            if expiry_date is not None and expiry_date > today:
-                # Dhan option_chain() expects YYYY-MM-DD.
+            # Also try full ISO parse
+            if expiry_date is None:
+                try:
+                    expiry_date = datetime.fromisoformat(expiry_text.replace("Z", "+00:00")).date()
+                except ValueError:
+                    pass
+
+            if expiry_date is not None and expiry_date >= today:
                 valid_expiries.append((
                     expiry_date,
                     expiry_date.strftime("%Y-%m-%d")
                 ))
 
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, AttributeError):
             continue
 
     if not valid_expiries:
         app.logger.error(
             "Dhan returned no usable future expiries. "
-            "Instrument=%s, underlying segment=%s, raw response=%r",
+            "Instrument=%s, underlying segment=%s, raw data=%r",
             instrument.get("name") or instrument.get("symbol"),
             option_exchange_segment,
-            response
+            expiry_dates[:5] if expiry_dates else None
         )
         raise RuntimeError(
-            "No active/future option expiry found for this instrument. "
-            "Check the underlying segment and raw Dhan response in logs."
+            "No active/future option expiry found for this instrument."
         )
 
     valid_expiries.sort(key=lambda item: item[0])
-    return valid_expiries[0][1]
+    nearest = valid_expiries[0][1]
+
+    app.logger.info(
+        "Nearest expiry resolved: %s (from %d candidates)",
+        nearest,
+        len(valid_expiries)
+    )
+    return nearest
 
 
 def _option_number(option_data, field, default=0.0):
@@ -1239,6 +1266,210 @@ def _safe_float(value):
         return None
 
 
+# ==================================================
+# OPTION CHAIN LEVELS (SUPPORT / RESISTANCE)
+# ==================================================
+
+OPTION_CHAIN_LEVELS = {}
+OPTION_CHAIN_LEVELS_LOCK = Lock()
+
+
+def _matching_maximum_strike(candidates, oi_key, volume_key):
+    """Find a strike that has both the maximum OI and maximum Volume.
+
+    A level is confirmed only when at least one strike is in both the
+    max-OI set and the max-Volume set.
+    """
+    valid = []
+    for row in candidates:
+        strike = _safe_float(row.get("strike"))
+        oi_value = _safe_float(row.get(oi_key))
+        volume_value = _safe_float(row.get(volume_key))
+        if strike is None or oi_value is None or volume_value is None:
+            continue
+        if oi_value < 0 or volume_value < 0:
+            continue
+        valid.append((strike, oi_value, volume_value))
+
+    if not valid:
+        return {
+            "confirmed": False,
+            "level": None,
+            "oi_max_strikes": [],
+            "volume_max_strikes": [],
+            "common_strikes": [],
+            "max_oi": None,
+            "max_volume": None,
+        }
+
+    max_oi = max(item[1] for item in valid)
+    max_volume = max(item[2] for item in valid)
+
+    oi_strikes = sorted({item[0] for item in valid if item[1] == max_oi})
+    volume_strikes = sorted({item[0] for item in valid if item[2] == max_volume})
+    common = sorted(set(oi_strikes).intersection(volume_strikes))
+
+    return {
+        "confirmed": bool(common),
+        "level": common[0] if common else None,
+        "oi_max_strikes": oi_strikes,
+        "volume_max_strikes": volume_strikes,
+        "common_strikes": common,
+        "max_oi": max_oi,
+        "max_volume": max_volume,
+    }
+
+
+def calculate_support_resistance(rows, spot):
+    """Calculate PE support below spot and CE resistance above spot.
+
+    OI and Volume maxima are calculated independently. A level is confirmed
+    only when at least one strike belongs to both maximum-strike sets.
+
+    Also calculates extension levels from highest OI % change:
+    - Extension Support: highest PE OI % change below spot
+    - Extension Resistance: highest CE OI % change above spot
+    """
+    spot_value = _safe_float(spot)
+    if spot_value is None or spot_value <= 0:
+        return {
+            "spot": spot_value,
+            "support": None,
+            "resistance": None,
+            "extension_support": None,
+            "extension_resistance": None,
+            "support_details": _matching_maximum_strike([], "pe_oi_lakh", "pe_volume"),
+            "resistance_details": _matching_maximum_strike([], "ce_oi_lakh", "ce_volume"),
+        }
+
+    pe_candidates = [
+        row for row in rows
+        if _safe_float(row.get("strike")) is not None
+        and _safe_float(row.get("strike")) < spot_value
+    ]
+    ce_candidates = [
+        row for row in rows
+        if _safe_float(row.get("strike")) is not None
+        and _safe_float(row.get("strike")) > spot_value
+    ]
+
+    support_details = _matching_maximum_strike(
+        pe_candidates, "pe_oi_lakh", "pe_volume"
+    )
+    resistance_details = _matching_maximum_strike(
+        ce_candidates, "ce_oi_lakh", "ce_volume"
+    )
+
+    # If multiple common strikes, pick the one closest to spot
+    # (highest below for support, lowest above for resistance).
+    if support_details["common_strikes"]:
+        support_details["level"] = max(support_details["common_strikes"])
+    if resistance_details["common_strikes"]:
+        resistance_details["level"] = min(resistance_details["common_strikes"])
+
+    # Extension of Support: highest PE OI % change below spot
+    extension_support = None
+    if pe_candidates:
+        best_pe = max(
+            pe_candidates,
+            key=lambda r: _safe_float(r.get("pe_change_pct")) or -999999
+        )
+        if (_safe_float(best_pe.get("pe_change_pct")) or 0) > 0:
+            extension_support = _safe_float(best_pe.get("strike"))
+
+    # Extension of Resistance: highest CE OI % change above spot
+    extension_resistance = None
+    if ce_candidates:
+        best_ce = max(
+            ce_candidates,
+            key=lambda r: _safe_float(r.get("ce_change_pct")) or -999999
+        )
+        if (_safe_float(best_ce.get("ce_change_pct")) or 0) > 0:
+            extension_resistance = _safe_float(best_ce.get("strike"))
+
+    return {
+        "spot": spot_value,
+        "support": support_details["level"],
+        "resistance": resistance_details["level"],
+        "extension_support": extension_support,
+        "extension_resistance": extension_resistance,
+        "support_details": support_details,
+        "resistance_details": resistance_details,
+    }
+
+
+def store_option_chain_levels(instrument, chain_result):
+    """Publish the latest option-chain levels for this instrument."""
+    key = (
+        str(instrument.get("security_id", "")),
+        str(instrument.get("exchange_segment", ""))
+    )
+    calculated = calculate_support_resistance(
+        chain_result.get("rows", []),
+        chain_result.get("spot")
+    )
+    now_ist = datetime.now(ZoneInfo("Asia/Kolkata")).strftime(
+        "%Y-%m-%d %H:%M:%S IST"
+    )
+    payload = {
+        "security_id": key[0],
+        "exchange_segment": key[1],
+        "instrument_name": instrument.get("name") or instrument.get("symbol"),
+        "status": "updated",
+        "message": "Option chain updated",
+        "spot": calculated["spot"],
+        "support": calculated["support"],
+        "resistance": calculated["resistance"],
+        "extension_support": calculated.get("extension_support"),
+        "extension_resistance": calculated.get("extension_resistance"),
+        "support_details": calculated["support_details"],
+        "resistance_details": calculated["resistance_details"],
+        "expiry": chain_result.get("expiry"),
+        "updated_at": now_ist,
+    }
+    with OPTION_CHAIN_LEVELS_LOCK:
+        OPTION_CHAIN_LEVELS[key] = payload
+    app.logger.info(
+        "OPTION CHAIN LEVELS | %s | Spot: %s | Support: %s | Resistance: %s | ExtS: %s | ExtR: %s",
+        payload["instrument_name"],
+        payload["spot"],
+        payload["support"],
+        payload["resistance"],
+        payload.get("extension_support"),
+        payload.get("extension_resistance")
+    )
+    return payload
+
+
+def mark_option_chain_levels_error(instrument, error):
+    """Record a failed refresh so the frontend knows levels are unavailable."""
+    key = (
+        str(instrument.get("security_id", "")),
+        str(instrument.get("exchange_segment", ""))
+    )
+    payload = {
+        "security_id": key[0],
+        "exchange_segment": key[1],
+        "instrument_name": instrument.get("name") or instrument.get("symbol"),
+        "status": "error",
+        "message": "Option chain refresh failed",
+        "error": str(error),
+        "spot": None,
+        "support": None,
+        "resistance": None,
+        "extension_support": None,
+        "extension_resistance": None,
+        "support_details": None,
+        "resistance_details": None,
+        "expiry": None,
+        "updated_at": datetime.now(ZoneInfo("Asia/Kolkata")).strftime(
+            "%Y-%m-%d %H:%M:%S IST"
+        ),
+    }
+    with OPTION_CHAIN_LEVELS_LOCK:
+        OPTION_CHAIN_LEVELS[key] = payload
+
+
 def option_chain_refresh_worker(instrument, generation):
     """
     One background worker per currently opened Full Chart instrument.
@@ -1280,9 +1511,11 @@ def option_chain_refresh_worker(instrument, generation):
                     expiry
                 )
 
-            fetch_and_log_option_chain(instrument, expiry)
+            chain_result = fetch_and_log_option_chain(instrument, expiry)
+            store_option_chain_levels(instrument, chain_result)
 
         except Exception as error:
+            mark_option_chain_levels_error(instrument, error)
             app.logger.exception(
                 "Option Chain refresh failed for %s: %s",
                 instrument_label,
@@ -1325,6 +1558,53 @@ def start_option_chain_monitor(instrument):
         generation
     )
 
+
+
+# ==================================================
+# LATEST OPTION CHAIN SUPPORT / RESISTANCE API
+# ==================================================
+
+@app.route("/api/chart/levels")
+def chart_option_chain_levels():
+
+    if not session.get("username"):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    security_id = request.args.get("security_id", "").strip()
+    exchange_segment = request.args.get("exchange_segment", "").strip()
+
+    if not security_id or not exchange_segment:
+        return jsonify({"error": "Security ID and exchange segment are required."}), 400
+
+    if exchange_segment not in ("NSE_EQ", "BSE_EQ", "IDX_I"):
+        return jsonify({"error": "Unsupported exchange segment."}), 400
+
+    instrument = find_instrument(security_id, exchange_segment)
+    if instrument is None:
+        return jsonify({"error": "Instrument not found."}), 404
+
+    key = (str(security_id), str(exchange_segment))
+    with OPTION_CHAIN_LEVELS_LOCK:
+        payload = OPTION_CHAIN_LEVELS.get(key)
+        if payload is not None:
+            payload = dict(payload)
+
+    if payload is None:
+        payload = {
+            "security_id": key[0],
+            "exchange_segment": key[1],
+            "status": "waiting",
+            "message": "Waiting for the first option-chain refresh",
+            "spot": None,
+            "support": None,
+            "resistance": None,
+            "support_details": None,
+            "resistance_details": None,
+            "expiry": None,
+            "updated_at": None,
+        }
+
+    return jsonify(payload)
 
 
 # ==================================================
@@ -1693,6 +1973,34 @@ def logout():
 # FULL SCREEN CHART
 # ======================================================
 
+@app.route("/api/option-expiry")
+def api_option_expiry():
+    """Return the nearest option expiry for the given instrument."""
+    if not session.get("username"):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    security_id = request.args.get("security_id", "").strip()
+    exchange_segment = request.args.get("exchange_segment", "").strip()
+
+    if not security_id or not exchange_segment:
+        return jsonify({"error": "security_id and exchange_segment required"}), 400
+
+    if dhan_client is None:
+        return jsonify({"error": "Dhan API not configured"}), 503
+
+    try:
+        instrument = find_instrument(security_id, exchange_segment)
+        if instrument is None:
+            return jsonify({"error": "Instrument not found"}), 404
+
+        nearest = get_nearest_option_expiry(instrument)
+        return jsonify({"expiry": nearest})
+
+    except Exception as exc:
+        app.logger.exception("API option-expiry failed")
+        return jsonify({"error": str(exc)}), 500
+
+
 @app.route("/chart/full", methods=["GET"])
 def full_chart():
 
@@ -1765,14 +2073,34 @@ def full_chart():
         # Start the 15-second Option Chain logger for this Full Chart instrument.
         start_option_chain_monitor(instrument)
 
+        # Resolve nearest option expiry so the full chart can display it.
+        nearest_expiry = None
+        try:
+            if dhan_client is not None:
+                nearest_expiry = get_nearest_option_expiry(instrument)
+                app.logger.info(
+                    "Nearest expiry for full chart %s: %s",
+                    instrument_name,
+                    nearest_expiry
+                )
+            else:
+                app.logger.warning(
+                    "Skipping nearest expiry: Dhan client not initialized."
+                )
+        except Exception as exc:
+            app.logger.exception(
+                "Unable to resolve nearest option expiry for full chart: %s",
+                exc
+            )
+
         return render_template(
             "full_chart.html",
             instrument=instrument,
             instrument_name=instrument_name,
             security_id=security_id,
-            exchange_segment=exchange_segment
+            exchange_segment=exchange_segment,
+            nearest_expiry=nearest_expiry or ""
         )
-
     except Exception:
 
         app.logger.exception(
