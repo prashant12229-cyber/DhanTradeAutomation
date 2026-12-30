@@ -100,12 +100,21 @@
         .vah { color: #1976d2; font-weight: bold; }
         .val { color: #00897b; font-weight: bold; }
 
-        .session-info, .status {
+        .session-info, .status, .expiry-info {
             font-size: 11px;
             color: #666;
         }
 
         .status { color: #00897b; }
+
+        .expiry-info {
+            color: #1565c0;
+            font-weight: 600;
+            padding: 3px 8px;
+            border: 1px solid #bbdefb;
+            border-radius: 4px;
+            background: #e3f2fd;
+        }
     </style>
 </head>
 
@@ -128,6 +137,16 @@
     </div>
 
     <div class="header-right">
+        {% if nearest_expiry %}
+        <span class="expiry-info" id="nearestExpiry">
+            Expiry: {{ nearest_expiry }}
+        </span>
+        {% else %}
+        <span class="expiry-info" id="nearestExpiry">
+            Expiry: N/A
+        </span>
+        {% endif %}
+
         <span class="session-info" id="sessionDate">Session: Waiting...</span>
         <span class="status" id="chartStatus">Loading...</span>
 
