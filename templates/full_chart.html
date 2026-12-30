@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html>
 <head>
@@ -6,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
 
     <script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
 
     <style>
         * { box-sizing: border-box; }
@@ -163,7 +163,7 @@ const EXCHANGE_SEGMENT = "{{ exchange_segment }}";
 const VP_CONFIG = {
     bins: 80,
     valueAreaPercent: 70,
-    refreshInterval: 15000
+    refreshInterval: 60000
 };
 
 const VALID_INTERVALS = ["1", "5", "15", "25", "60"];
@@ -195,6 +195,10 @@ let refreshTimer = null;
 let resizeObserver = null;
 let requestInProgress = false;
 
+let socket = null;
+let lastVpUpdateTime = 0;
+const VP_TICK_THROTTLE_MS = 2000;
+
 
 // =====================================================
 // DOM
@@ -216,16 +220,12 @@ const sessionDateElement = document.getElementById("sessionDate");
 // IST TIME FORMATTER
 // =====================================================
 
-// Converts Lightweight Charts timestamps to IST.
-// Original candle timestamps remain unchanged.
-
 function formatISTTime(time) {
 
     let date;
 
     if (typeof time === "number") {
 
-        // Unix timestamp in seconds.
         date = new Date(time * 1000);
 
     } else if (typeof time === "string") {
@@ -234,7 +234,6 @@ function formatISTTime(time) {
 
     } else if (time && time.year) {
 
-        // BusinessDay format.
         const utcDate = new Date(Date.UTC(
             time.year,
             time.month - 1,
@@ -347,7 +346,6 @@ const chart = LightweightCharts.createChart(chartElement, {
 
         locale: "en-IN",
 
-        // Crosshair time in IST.
         timeFormatter: formatISTTime
 
     },
@@ -368,7 +366,6 @@ const chart = LightweightCharts.createChart(chartElement, {
         secondsVisible: false,
         rightOffset: 5,
 
-        // Bottom axis time in IST.
         tickMarkFormatter: (time, tickMarkType, locale) => {
 
             return formatISTTime(time);
@@ -642,8 +639,6 @@ function calculateVolumeProfile(candles) {
         return null;
     }
 
-    // POINT OF CONTROL
-
     let pocIndex = 0;
 
     for (let i = 1; i < bins.length; i++) {
@@ -653,8 +648,6 @@ function calculateVolumeProfile(candles) {
         }
 
     }
-
-    // VALUE AREA - 70%
 
     const targetVolume =
         totalVolume * VP_CONFIG.valueAreaPercent / 100;
@@ -819,8 +812,6 @@ function drawVolumeProfile() {
         sessionEndX - sessionStartX + candleWidth
     );
 
-    // DRAW VOLUME BARS
-
     profile.bins.forEach((volume, index) => {
 
         if (volume <= 0) return;
@@ -865,8 +856,6 @@ function drawVolumeProfile() {
         );
 
     });
-
-    // DRAW POC / VAH / VAL
 
     function drawLevel(price, color, label, lineWidth) {
 
@@ -997,6 +986,129 @@ function updateVolumeProfile(candles) {
 
 
 // =====================================================
+// APPLY LIVE TICK
+// =====================================================
+
+function applyLiveTick(ltp, timestamp) {
+
+    if (!allCandles || allCandles.length === 0) {
+        return;
+    }
+
+    if (!Number.isFinite(ltp) || ltp <= 0) {
+        return;
+    }
+
+    const intervalSec = parseInt(currentInterval, 10) * 60;
+    const candleStart = Math.floor(timestamp / intervalSec) * intervalSec;
+
+    const last = allCandles[allCandles.length - 1];
+
+    if (last.time === candleStart) {
+
+        last.close = ltp;
+        last.high = Math.max(last.high, ltp);
+        last.low = Math.min(last.low, ltp);
+
+        candleSeries.update(last);
+
+    } else if (candleStart > last.time) {
+
+        const newCandle = {
+            time: candleStart,
+            open: ltp,
+            high: ltp,
+            low: ltp,
+            close: ltp,
+            volume: 0
+        };
+
+        allCandles.push(newCandle);
+        candleSeries.update(newCandle);
+
+    } else {
+        return;
+    }
+
+    chartStatus.textContent = "Live: " + ltp.toFixed(2);
+
+    const now = Date.now();
+    if (now - lastVpUpdateTime >= VP_TICK_THROTTLE_MS) {
+        lastVpUpdateTime = now;
+        updateVolumeProfile(allCandles);
+    }
+
+}
+
+
+// =====================================================
+// SOCKET.IO LIVE FEED
+// =====================================================
+
+function connectLiveFeed() {
+
+    if (socket) {
+        return;
+    }
+
+    socket = io({
+        transports: ["websocket", "polling"]
+    });
+
+    socket.on("connect", () => {
+
+        console.log("Socket connected for full chart");
+
+        socket.emit("select_instrument", {
+            security_id: SECURITY_ID,
+            exchange_segment: EXCHANGE_SEGMENT
+        });
+
+        chartStatus.textContent = "Live feed connecting...";
+
+    });
+
+    socket.on("market_tick", (data) => {
+
+        if (
+            !data ||
+            String(data.security_id) !== String(SECURITY_ID) ||
+            data.exchange_segment !== EXCHANGE_SEGMENT
+        ) {
+            return;
+        }
+
+        const ltp = Number(data.ltp);
+        const timestamp = Number(data.timestamp) || Math.floor(Date.now() / 1000);
+
+        applyLiveTick(ltp, timestamp);
+
+    });
+
+    socket.on("feed_status", (data) => {
+
+        if (!data) return;
+
+        if (data.status === "connected") {
+            chartStatus.textContent = "Live feed active";
+        } else if (data.status === "connecting") {
+            chartStatus.textContent = "Live feed connecting...";
+        } else if (data.status === "error") {
+            chartStatus.textContent = "Feed: " + (data.message || "error");
+        } else if (data.status === "disconnected") {
+            chartStatus.textContent = "Live feed disconnected";
+        }
+
+    });
+
+    socket.on("disconnect", () => {
+        chartStatus.textContent = "Live feed disconnected";
+    });
+
+}
+
+
+// =====================================================
 // LOAD CHART DATA
 // =====================================================
 
@@ -1046,8 +1158,6 @@ async function loadChart(resetView = false) {
 
         }
 
-        // VALIDATE AND SORT CANDLES
-
         const sortedCandles = result.candles
 
             .filter(candle => {
@@ -1070,8 +1180,6 @@ async function loadChart(resetView = false) {
 
             .sort((a, b) => Number(a.time) - Number(b.time));
 
-
-        // REMOVE DUPLICATE TIMESTAMPS
 
         const uniqueCandles = [];
 
@@ -1112,15 +1220,9 @@ async function loadChart(resetView = false) {
 
         allCandles = uniqueCandles;
 
-        // UPDATE CANDLE CHART
-
         candleSeries.setData(allCandles);
 
-        // UPDATE VOLUME PROFILE
-
         updateVolumeProfile(allCandles);
-
-        // INITIAL VIEW
 
         if (resetView || firstLoad) {
 
@@ -1156,7 +1258,7 @@ async function loadChart(resetView = false) {
 
 
 // =====================================================
-// AUTO REFRESH EVERY 15 SECONDS
+// AUTO REFRESH (backup – every 60 seconds)
 // =====================================================
 
 function startAutoRefresh() {
@@ -1223,6 +1325,8 @@ resizeCanvas();
 loadChart(true);
 
 startAutoRefresh();
+
+connectLiveFeed();
 
 </script>
 
