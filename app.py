@@ -1174,31 +1174,45 @@ def fetch_and_log_option_chain(instrument, expiry):
         rows.append({
             "strike": strike,
             "pcr": (pe_oi / ce_oi) if ce_oi > 0 else 0.0,
+            # CE fields
             "ce_volume": _option_number(ce, "volume"),
+            "ce_oi": ce_oi,
             "ce_oi_change": ce_oi_change,
             "ce_change_pct": ce_change_pct,
             "ce_oi_lakh": ce_oi / 100000,
             "ce_ltp": _option_number(ce, "last_price"),
             "ce_iv": _option_number(ce, "implied_volatility"),
+            "ce_delta": _option_number(ce, "delta"),
+            "ce_gamma": _option_number(ce, "gamma"),
+            "ce_theta": _option_number(ce, "theta"),
+            "ce_vega": _option_number(ce, "vega"),
+            # PE fields
+            "pe_volume": _option_number(pe, "volume"),
+            "pe_oi": pe_oi,
+            "pe_oi_change": pe_oi_change,
+            "pe_change_pct": pe_change_pct,
+            "pe_oi_lakh": pe_oi / 100000,
             "pe_ltp": _option_number(pe, "last_price"),
             "pe_iv": _option_number(pe, "implied_volatility"),
-            "pe_oi_lakh": pe_oi / 100000,
-            "pe_change_pct": pe_change_pct,
-            "pe_oi_change": pe_oi_change,
-            "pe_volume": _option_number(pe, "volume"),
+            "pe_delta": _option_number(pe, "delta"),
+            "pe_gamma": _option_number(pe, "gamma"),
+            "pe_theta": _option_number(pe, "theta"),
+            "pe_vega": _option_number(pe, "vega"),
         })
 
     overall_pcr = (
         total_pe_oi / total_ce_oi if total_ce_oi > 0 else 0.0
     )
 
-    # Fixed-width CALLS | STRIKE | PUTS terminal table.
+    # Fixed-width CALLS | STRIKE | PUTS terminal table with all columns.
     header = (
-        f"{'PCR':>7} {'CE VOL':>10} {'CE OI CHG':>11} "
-        f"{'CE CHG %':>9} {'CE OI(L)':>9} {'CE LTP':>9} "
-        f"{'CE IV':>7} | {'STRIKE':>10} | "
-        f"{'PE IV':>7} {'PE LTP':>9} {'PE OI(L)':>9} "
-        f"{'PE CHG %':>9} {'PE OI CHG':>11} {'PE VOL':>10}"
+        f"{'CE GAMMA':>9} {'CE VEGA':>8} {'CE THETA':>9} {'CE DELTA':>9} "
+        f"{'PCR':>7} {'CE VOL':>10} {'CE OI CHG':>11} {'CE CHG%':>8} "
+        f"{'CE OI(L)':>9} {'CE LTP':>9} {'CE IV':>7} | "
+        f"{'STRIKE':>10} | "
+        f"{'PE IV':>7} {'PE LTP':>9} {'PE OI(L)':>9} {'PE CHG%':>8} "
+        f"{'PE OI CHG':>11} {'PE VOL':>10} {'PE DELTA':>9} {'PE THETA':>9} "
+        f"{'PE VEGA':>8} {'PE GAMMA':>9}"
     )
     separator = "-" * len(header)
 
@@ -1206,10 +1220,14 @@ def fetch_and_log_option_chain(instrument, expiry):
 
     for row in rows:
         table_lines.append(
+            f"{row['ce_gamma']:>9.4f} "
+            f"{row['ce_vega']:>8.2f} "
+            f"{row['ce_theta']:>9.2f} "
+            f"{row['ce_delta']:>9.2f} "
             f"{row['pcr']:>7.2f} "
             f"{row['ce_volume']:>10,.0f} "
             f"{row['ce_oi_change']:>11,.0f} "
-            f"{row['ce_change_pct']:>8.2f}% "
+            f"{row['ce_change_pct']:>7.1f}% "
             f"{row['ce_oi_lakh']:>9.2f} "
             f"{row['ce_ltp']:>9.2f} "
             f"{row['ce_iv']:>7.2f} | "
@@ -1217,9 +1235,13 @@ def fetch_and_log_option_chain(instrument, expiry):
             f"{row['pe_iv']:>7.2f} "
             f"{row['pe_ltp']:>9.2f} "
             f"{row['pe_oi_lakh']:>9.2f} "
-            f"{row['pe_change_pct']:>8.2f}% "
+            f"{row['pe_change_pct']:>7.1f}% "
             f"{row['pe_oi_change']:>11,.0f} "
-            f"{row['pe_volume']:>10,.0f}"
+            f"{row['pe_volume']:>10,.0f} "
+            f"{row['pe_delta']:>9.2f} "
+            f"{row['pe_theta']:>9.2f} "
+            f"{row['pe_vega']:>8.2f} "
+            f"{row['pe_gamma']:>9.4f}"
         )
 
     table_lines.append(separator)
