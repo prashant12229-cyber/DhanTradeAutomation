@@ -227,6 +227,10 @@
         <span class="level-value" id="optionExtResistance" style="color:#c2410c;">--</span>
     </div>
     <div class="level-item">
+        <span class="level-label">SIGNAL:</span>
+        <span id="signalStatus" style="font-weight:bold;">--</span>
+    </div>
+    <div class="level-item">
         <span class="level-label">NEXT REFRESH:</span>
         <span class="level-countdown" id="optionCountdown">15s</span>
     </div>
@@ -994,6 +998,11 @@ function drawVolumeProfile() {
     drawLevel(profile.val, "#00897b", "VAL", 1.4);
 
     drawExtensionLines();
+
+    // Redraw trade zones if active
+    if (window.currentTrade) {
+        drawTradeZones(window.currentTrade);
+    }
 }
 
 
@@ -1673,6 +1682,195 @@ async function loadNearestExpiry() {
 
 
 // =====================================================
+// GROK SIGNAL + TRADE POSITION
+// =====================================================
+
+let signalTimer = null;
+let activeTradeLines = [];
+
+function clearTradeLines() {
+    activeTradeLines.forEach(line => {
+        try { candleSeries.removePriceLine(line); } catch (e) {}
+    });
+    activeTradeLines = [];
+}
+
+function drawTradePosition(trade) {
+    clearTradeLines();
+    if (!trade || trade.status !== "OPEN") return;
+
+    const side = trade.side;
+    const isLong = side === "LONG";
+    const entryColor = isLong ? "#00c853" : "#ff1744";
+    const targetColor = "#00e676";
+    const stopColor = "#ff5252";
+
+    // Entry line
+    if (trade.entry) {
+        activeTradeLines.push(candleSeries.createPriceLine({
+            price: trade.entry,
+            color: entryColor,
+            lineWidth: 2,
+            lineStyle: 0,
+            axisLabelVisible: true,
+            title: side + " ENTRY",
+        }));
+    }
+
+    // Target line
+    if (trade.target1) {
+        activeTradeLines.push(candleSeries.createPriceLine({
+            price: trade.target1,
+            color: targetColor,
+            lineWidth: 2,
+            lineStyle: 0,
+            axisLabelVisible: true,
+            title: "TARGET",
+        }));
+    }
+
+    // Stop line
+    if (trade.stop) {
+        activeTradeLines.push(candleSeries.createPriceLine({
+            price: trade.stop,
+            color: stopColor,
+            lineWidth: 2,
+            lineStyle: 0,
+            axisLabelVisible: true,
+            title: "STOP",
+        }));
+    }
+
+    // Draw shaded zones on canvas
+    drawTradeZones(trade);
+}
+
+function drawTradeZones(trade) {
+    if (!trade || !trade.entry) return;
+
+    const entry = trade.entry;
+    const target = trade.target1;
+    const stop = trade.stop;
+    const isLong = trade.side === "LONG";
+
+    const entryY = candleSeries.priceToCoordinate(entry);
+    const targetY = target ? candleSeries.priceToCoordinate(target) : null;
+    const stopY = stop ? candleSeries.priceToCoordinate(stop) : null;
+
+    if (entryY === null) return;
+
+    const boxWidth = vpCanvas.width * 0.4;
+    const boxX = (vpCanvas.width - boxWidth) / 2;
+
+    ctx.save();
+
+    // Target zone - GREEN
+    if (targetY !== null) {
+        const top = Math.min(entryY, targetY);
+        const height = Math.abs(targetY - entryY);
+        ctx.fillStyle = "rgba(0, 200, 83, 0.3)";
+        ctx.fillRect(boxX, top, boxWidth, height);
+
+        ctx.fillStyle = "#00c853";
+        ctx.fillRect(boxX, isLong ? targetY : entryY - 18, 110, 18);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 11px Arial";
+        const pts = Math.abs(target - entry).toFixed(0);
+        ctx.fillText(`Target: ${pts} pts`, boxX + 5, (isLong ? targetY : entryY) - 5);
+    }
+
+    // Stop zone - RED
+    if (stopY !== null) {
+        const top = Math.min(entryY, stopY);
+        const height = Math.abs(stopY - entryY);
+        ctx.fillStyle = "rgba(255, 23, 68, 0.3)";
+        ctx.fillRect(boxX, top, boxWidth, height);
+
+        ctx.fillStyle = "#ff1744";
+        ctx.fillRect(boxX, isLong ? stopY - 18 : stopY, 100, 18);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 11px Arial";
+        const pts = Math.abs(entry - stop).toFixed(0);
+        ctx.fillText(`Stop: ${pts} pts`, boxX + 5, (isLong ? stopY : stopY + 13) - 5);
+    }
+
+    // Entry line
+    ctx.strokeStyle = isLong ? "#00c853" : "#ff1744";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(boxX, entryY);
+    ctx.lineTo(boxX + boxWidth, entryY);
+    ctx.stroke();
+
+    // Entry markers
+    ctx.fillStyle = isLong ? "#00c853" : "#ff1744";
+    ctx.beginPath();
+    ctx.arc(boxX, entryY, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(boxX + boxWidth, entryY, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // R/R and Probability label
+    if (target && stop) {
+        const risk = Math.abs(entry - stop);
+        const reward = Math.abs(target - entry);
+        const rr = risk > 0 ? (reward / risk).toFixed(2) : "0";
+        const prob = trade.probability || "--";
+        const midY = entryY;
+
+        ctx.fillStyle = "rgba(0, 0, 0, 0.8)";
+        ctx.fillRect(boxX + boxWidth/2 - 70, midY - 22, 140, 36);
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 11px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText(`R/R: ${rr}`, boxX + boxWidth/2, midY - 6);
+        ctx.fillStyle = "#ffeb3b";
+        ctx.fillText(`Prob: ${prob}%`, boxX + boxWidth/2, midY + 10);
+        ctx.textAlign = "left";
+    }
+
+    ctx.restore();
+}
+
+async function loadSignal() {
+    try {
+        const params = new URLSearchParams({
+            security_id: SECURITY_ID,
+            exchange_segment: EXCHANGE_SEGMENT,
+        });
+        const resp = await fetch("/api/signal?" + params.toString());
+        const data = await resp.json();
+
+        window.currentTrade = data.trade || null;
+
+        if (data.trade) {
+            drawTradePosition(data.trade);
+            const el = document.getElementById("signalStatus");
+            if (el) {
+                el.textContent = data.trade.side + " " + (data.trade.signal || "");
+                el.style.color = data.trade.side === "LONG" ? "#00c853" : "#ff1744";
+            }
+        } else {
+            clearTradeLines();
+            const el = document.getElementById("signalStatus");
+            if (el && data.signal) {
+                el.textContent = data.signal.signal || "NEUTRAL";
+                el.style.color = "#888";
+            }
+        }
+    } catch (err) {
+        console.error("Signal fetch failed:", err);
+    }
+}
+
+function startSignalRefresh() {
+    if (signalTimer) clearInterval(signalTimer);
+    loadSignal();
+    signalTimer = setInterval(loadSignal, 15000);
+}
+
+// =====================================================
 // START
 // =====================================================
 
@@ -1687,6 +1885,8 @@ connectLiveFeed();
 loadNearestExpiry();
 
 startOptionChainLevelsRefresh();
+
+startSignalRefresh();
 
 </script>
 
