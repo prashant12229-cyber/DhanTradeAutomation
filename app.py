@@ -1272,12 +1272,20 @@ def fetch_and_log_option_chain(instrument, expiry):
     with OPTION_CHAIN_LOG_LOCK:
         app.logger.info("%s", log_text)
 
+    # Build OI summary for LLM
+    pe_oi_total = sum(_safe_float(r.get("pe_oi_lakh")) or 0 for r in rows)
+    ce_oi_total = sum(_safe_float(r.get("ce_oi_lakh")) or 0 for r in rows)
+    pe_oi_chg = sum(_safe_float(r.get("pe_oi_change")) or 0 for r in rows)
+    ce_oi_chg = sum(_safe_float(r.get("ce_oi_change")) or 0 for r in rows)
+    oi_summary = f"PE OI: {pe_oi_total:.1f}L (chg: {pe_oi_chg:+.0f}) | CE OI: {ce_oi_total:.1f}L (chg: {ce_oi_chg:+.0f})"
+
     return {
         "spot": spot,
         "atm_strike": strikes[atm_index],
         "expiry": expiry,
         "rows": rows,
         "overall_pcr": overall_pcr,
+        "oi_summary": oi_summary,
     }
 
 
@@ -1447,6 +1455,8 @@ def store_option_chain_levels(instrument, chain_result):
         "support_details": calculated["support_details"],
         "resistance_details": calculated["resistance_details"],
         "expiry": chain_result.get("expiry"),
+        "pcr": chain_result.get("overall_pcr"),
+        "oi_summary": chain_result.get("oi_summary"),
         "updated_at": now_ist,
     }
     with OPTION_CHAIN_LEVELS_LOCK:
@@ -1535,6 +1545,10 @@ def option_chain_refresh_worker(instrument, generation):
 
             chain_result = fetch_and_log_option_chain(instrument, expiry)
             store_option_chain_levels(instrument, chain_result)
+            try:
+                write_oc_snapshot(instrument, chain_result)
+            except Exception as snap_err:
+                app.logger.warning("OC snapshot write failed: %s", snap_err)
 
         except Exception as error:
             mark_option_chain_levels_error(instrument, error)
@@ -1545,6 +1559,95 @@ def option_chain_refresh_worker(instrument, generation):
             )
 
         socketio.sleep(OPTION_CHAIN_REFRESH_SECONDS)
+
+
+# ==================================================
+# OPTION CHAIN SNAPSHOT LOGGER (last 5 snapshots)
+# ==================================================
+
+OC_SNAPSHOT_FILE = None
+OC_SNAPSHOT_LOCK = Lock()
+OC_SNAPSHOT_MAX = 5
+OC_SNAPSHOT_DATE = None  # Track date for daily reset
+
+
+def get_oc_snapshot_file(instrument):
+    """Get snapshot file path based on instrument name."""
+    name = (instrument.get("name") or instrument.get("symbol") or "UNKNOWN").upper()
+    name = name.replace(" ", "_")
+    return BASE_DIR / f"{name}_oc_snapshots.txt"
+
+
+def write_oc_snapshot(instrument, chain_result):
+    """Write option chain snapshot, keeping only last 5. Clears file on new day."""
+    global OC_SNAPSHOT_FILE, OC_SNAPSHOT_DATE
+    OC_SNAPSHOT_FILE = get_oc_snapshot_file(instrument)
+
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    today = now.date()
+    timestamp = now.strftime("%H:%M:%S")
+
+    # Clear file on new day
+    if OC_SNAPSHOT_DATE is None:
+        OC_SNAPSHOT_DATE = today
+    elif today != OC_SNAPSHOT_DATE:
+        if OC_SNAPSHOT_FILE.exists():
+            OC_SNAPSHOT_FILE.unlink()
+            app.logger.info("Cleared OC snapshot file for new day: %s", today)
+        OC_SNAPSHOT_DATE = today
+
+    rows = chain_result.get("rows", [])
+    spot = chain_result.get("spot")
+    pcr = chain_result.get("overall_pcr") or 0
+
+    # Get support/resistance from levels
+    key = (str(instrument.get("security_id", "")), str(instrument.get("exchange_segment", "")))
+    with OPTION_CHAIN_LEVELS_LOCK:
+        levels = OPTION_CHAIN_LEVELS.get(key, {})
+    support = levels.get("support")
+    resistance = levels.get("resistance")
+
+    # Build snapshot text
+    lines = [
+        f"=== SNAPSHOT {timestamp} | Spot: {spot} | PCR: {pcr:.2f} ===",
+        f"Support: {support} | Resistance: {resistance}"
+    ]
+    for row in rows:  # All strikes
+        strike = row.get("strike")
+        pe_oi = row.get("pe_oi_lakh", 0) or 0
+        ce_oi = row.get("ce_oi_lakh", 0) or 0
+        pe_chg = row.get("pe_oi_change", 0) or 0
+        ce_chg = row.get("ce_oi_change", 0) or 0
+        pe_vol = row.get("pe_volume", 0) or 0
+        ce_vol = row.get("ce_volume", 0) or 0
+        lines.append(
+            f"Strike {strike}: PE OI {pe_oi:.1f}L (chg {pe_chg:+.0f}) Vol {pe_vol:.0f} | "
+            f"CE OI {ce_oi:.1f}L (chg {ce_chg:+.0f}) Vol {ce_vol:.0f}"
+        )
+    snapshot_text = "\n".join(lines)
+
+    with OC_SNAPSHOT_LOCK:
+        # Read existing snapshots
+        existing = []
+        if OC_SNAPSHOT_FILE.exists():
+            try:
+                content = OC_SNAPSHOT_FILE.read_text(encoding="utf-8")
+                parts = content.split("=== SNAPSHOT ")
+                existing = ["=== SNAPSHOT " + p for p in parts if p.strip()]
+            except Exception:
+                existing = []
+
+        # Add new snapshot
+        existing.append(snapshot_text)
+
+        # Keep only last 5
+        if len(existing) > OC_SNAPSHOT_MAX:
+            existing = existing[-OC_SNAPSHOT_MAX:]
+
+        # Write back
+        OC_SNAPSHOT_FILE.write_text("\n\n".join(existing) + "\n", encoding="utf-8")
+
+    app.logger.info("OC snapshot written: %s (total: %s)", timestamp, len(existing))
 
 
 def start_option_chain_monitor(instrument):
@@ -1627,6 +1730,605 @@ def chart_option_chain_levels():
         }
 
     return jsonify(payload)
+
+
+# ==================================================
+# GROK SIGNAL SYSTEM
+# ==================================================
+
+GROK_API_KEY = os.environ.get("XAI_API_KEY", "").strip()
+GROK_API_URL = "https://api.x.ai/v1/chat/completions"
+GROK_MODEL = "grok-4"
+
+SIGNAL_CACHE = {}
+SIGNAL_LOCK = Lock()
+ACTIVE_TRADE = {}  # key: (security_id, segment) -> trade dict
+TRADE_LOCK = Lock()
+
+SIGNAL_REFRESH_SECONDS = 30
+TRADE_CHECK_SECONDS = 15
+
+
+def collect_signal_context(instrument):
+    """Collect OHLCV, option chain levels, volume profile, and active trade."""
+    key = (
+        str(instrument.get("security_id", "")),
+        str(instrument.get("exchange_segment", ""))
+    )
+
+    # Option chain levels
+    with OPTION_CHAIN_LEVELS_LOCK:
+        levels = OPTION_CHAIN_LEVELS.get(key, {})
+
+    # Candles from file
+    candles_text = ""
+    current_file, prev_file = get_candle_file_paths(instrument)
+    if current_file.exists():
+        try:
+            candles_text = current_file.read_text(encoding="utf-8")
+        except Exception:
+            candles_text = ""
+
+    # Volume profile approximation from candles
+    vp_summary = "Volume Profile: not calculated"
+    if candles_text:
+        try:
+            lines = [l for l in candles_text.splitlines() if l.startswith("09:") or l.startswith("1")]
+            if lines:
+                closes = []
+                for line in lines[-20:]:
+                    parts = line.split()
+                    for p in parts:
+                        if p.startswith("C:"):
+                            closes.append(float(p.split(":")[1]))
+                if closes:
+                    poc = sum(closes) / len(closes)
+                    vah = max(closes)
+                    val = min(closes)
+                    vp_summary = f"POC: {poc:.0f}, VAH: {vah:.0f}, VAL: {val:.0f}"
+        except Exception:
+            pass
+
+    # Active trade
+    with TRADE_LOCK:
+        trade = ACTIVE_TRADE.get(key)
+
+    trade_summary = "No active trade"
+    if trade and trade.get("status") == "OPEN":
+        trade_summary = (
+            f"ACTIVE TRADE: {trade['side']} @ {trade.get('entry')} | "
+            f"T1: {trade.get('target1')} | SL: {trade.get('stop')} | "
+            f"Opened: {trade.get('opened_at')}"
+        )
+
+    return {
+        "instrument": instrument.get("name") or instrument.get("symbol"),
+        "spot": levels.get("spot"),
+        "support": levels.get("support"),
+        "resistance": levels.get("resistance"),
+        "extension_support": levels.get("extension_support"),
+        "extension_resistance": levels.get("extension_resistance"),
+        "expiry": levels.get("expiry"),
+        "pcr": levels.get("pcr"),
+        "oi_summary": levels.get("oi_summary"),
+        "candles": candles_text[-2000:] if candles_text else "No candles yet",
+        "volume_profile": vp_summary,
+        "trade": trade_summary,
+        "updated_at": levels.get("updated_at"),
+    }
+
+
+def call_grok_signal(context):
+    """Send context to Grok and get trade signal."""
+    if not GROK_API_KEY:
+        return {"error": "XAI_API_KEY not configured"}
+
+    prompt = f"""You are a NIFTY options trader. Analyze the data and give a signal.
+
+Instrument: {context['instrument']}
+Spot: {context['spot']}
+Support: {context['support']}
+Resistance: {context['resistance']}
+Ext Support: {context['extension_support']}
+Ext Resistance: {context['extension_resistance']}
+PCR: {context.get('pcr', 'N/A')}
+OI Summary: {context.get('oi_summary', 'N/A')}
+Expiry: {context['expiry']}
+Volume Profile: {context['volume_profile']}
+{context['trade']}
+
+Recent Candles:
+{context['candles']}
+
+If there is an ACTIVE TRADE, decide: HOLD, EXIT_PROFIT, or EXIT_LOSS.
+If no active trade, give a new signal.
+
+Respond ONLY in this JSON format. probability field is REQUIRED (number 50-85):
+{{
+  "signal": "STRONG_BUY" | "BUY" | "NEUTRAL" | "SELL" | "STRONG_SELL" | "HOLD" | "EXIT_PROFIT" | "EXIT_LOSS",
+  "entry": number or null,
+  "target1": number or null,
+  "target2": number or null,
+  "stop": number or null,
+  "confidence": "High" | "Medium" | "Low",
+  "probability": 65,
+  "reason": "short reason"
+}}
+
+IMPORTANT: You MUST include the "probability" field as a number between 50 and 85.
+"""
+
+    try:
+        import time as time_module
+        start_time = time_module.time()
+        app.logger.info("Calling Grok API for signal...")
+        resp = requests.post(
+            GROK_API_URL,
+            headers={
+                "Authorization": f"Bearer {GROK_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": GROK_MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.3,
+            },
+            timeout=30,
+        )
+        elapsed = time_module.time() - start_time
+        app.logger.info("Grok API status: %s | Time: %.2f sec", resp.status_code, elapsed)
+        resp.raise_for_status()
+        data = resp.json()
+        content = data["choices"][0]["message"]["content"]
+        app.logger.info("Grok response: %s", content[:500])
+        # Extract JSON from response
+        import json
+        start = content.find("{")
+        end = content.rfind("}") + 1
+        if start >= 0 and end > start:
+            parsed = json.loads(content[start:end])
+            app.logger.info("Parsed signal: %s | Prob: %s", parsed.get("signal"), parsed.get("probability"))
+            return parsed
+        return {"error": "Invalid response format", "raw": content}
+    except requests.exceptions.HTTPError as e:
+        app.logger.error("Grok API HTTP error: %s", e)
+        return {"error": f"HTTP {e.response.status_code}: {e.response.text[:200]}"}
+    except Exception as e:
+        app.logger.exception("Grok API call failed")
+        return {"error": str(e)}
+
+
+def signal_worker(instrument, generation):
+    """Background worker that generates signals every 30 seconds."""
+    instrument_label = instrument.get("name") or instrument.get("security_id")
+    key = (
+        str(instrument.get("security_id", "")),
+        str(instrument.get("exchange_segment", ""))
+    )
+
+    app.logger.info("Signal worker started for %s", instrument_label)
+
+    while True:
+        with option_chain_worker_lock:
+            if generation != option_chain_worker_generation:
+                app.logger.info("Signal worker stopped for %s", instrument_label)
+                return
+
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        market_open = now.replace(hour=9, minute=15, second=0, microsecond=0)
+        market_close = now.replace(hour=15, minute=30, second=0, microsecond=0)
+
+        if market_open <= now <= market_close:
+            context = collect_signal_context(instrument)
+            if context.get("spot"):
+                result = call_grok_signal(context)
+                with SIGNAL_LOCK:
+                    SIGNAL_CACHE[key] = {
+                        "result": result,
+                        "context": context,
+                        "updated_at": now.strftime("%Y-%m-%d %H:%M:%S IST"),
+                    }
+                app.logger.info(
+                    "SIGNAL | %s | %s",
+                    instrument_label,
+                    result.get("signal", result.get("error", "unknown"))
+                )
+
+                # Update active trade if signal is actionable
+                sig = result.get("signal", "")
+                prob = result.get("probability")
+
+                if sig in ("STRONG_BUY", "BUY", "STRONG_SELL", "SELL"):
+                    with TRADE_LOCK:
+                        if key not in ACTIVE_TRADE:
+                            ACTIVE_TRADE[key] = {
+                                "side": "LONG" if "BUY" in sig else "SHORT",
+                                "entry": result.get("entry"),
+                                "target1": result.get("target1"),
+                                "target2": result.get("target2"),
+                                "stop": result.get("stop"),
+                                "signal": sig,
+                                "probability": prob,
+                                "confidence": result.get("confidence"),
+                                "opened_at": now.strftime("%H:%M:%S"),
+                                "status": "OPEN",
+                            }
+                            app.logger.info(
+                                "TRADE OPENED | %s | %s @ %s | Prob: %s",
+                                instrument_label,
+                                ACTIVE_TRADE[key]["side"],
+                                result.get("entry"),
+                                prob,
+                            )
+                        elif prob:
+                            ACTIVE_TRADE[key]["probability"] = prob
+                elif sig == "HOLD" and prob:
+                    with TRADE_LOCK:
+                        if key in ACTIVE_TRADE:
+                            ACTIVE_TRADE[key]["probability"] = prob
+                elif sig in ("EXIT_PROFIT", "EXIT_LOSS"):
+                    with TRADE_LOCK:
+                        if key in ACTIVE_TRADE and ACTIVE_TRADE[key].get("status") == "OPEN":
+                            ACTIVE_TRADE[key]["status"] = "CLOSED"
+                            ACTIVE_TRADE[key]["exit_reason"] = sig
+                            ACTIVE_TRADE[key]["exit_price"] = context.get("spot")
+                            ACTIVE_TRADE[key]["closed_at"] = now.strftime("%H:%M:%S")
+                            app.logger.info(
+                                "TRADE CLOSED BY LLM | %s | %s @ %s",
+                                instrument_label,
+                                sig,
+                                context.get("spot"),
+                            )
+                            # Clear after delay
+                            def clear_trade():
+                                socketio.sleep(5)
+                                with TRADE_LOCK:
+                                    if key in ACTIVE_TRADE and ACTIVE_TRADE[key].get("status") == "CLOSED":
+                                        del ACTIVE_TRADE[key]
+                            socketio.start_background_task(clear_trade)
+
+        socketio.sleep(SIGNAL_REFRESH_SECONDS)
+
+
+def trade_check_worker(instrument, generation):
+    """Check active trade every 15 seconds for exit."""
+    instrument_label = instrument.get("name") or instrument.get("security_id")
+    key = (
+        str(instrument.get("security_id", "")),
+        str(instrument.get("exchange_segment", ""))
+    )
+
+    app.logger.info("Trade check worker started for %s", instrument_label)
+
+    while True:
+        with option_chain_worker_lock:
+            if generation != option_chain_worker_generation:
+                return
+
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        market_open = now.replace(hour=9, minute=15, second=0, microsecond=0)
+        market_close = now.replace(hour=15, minute=30, second=0, microsecond=0)
+
+        if market_open <= now <= market_close:
+            with TRADE_LOCK:
+                trade = ACTIVE_TRADE.get(key)
+
+            if trade and trade.get("status") == "OPEN":
+                with OPTION_CHAIN_LEVELS_LOCK:
+                    levels = OPTION_CHAIN_LEVELS.get(key, {})
+                spot = levels.get("spot")
+
+                if spot:
+                    side = trade["side"]
+                    entry = trade.get("entry") or spot
+                    stop = trade.get("stop")
+                    target1 = trade.get("target1")
+
+                    exit_reason = None
+                    if side == "LONG":
+                        if stop and spot <= stop:
+                            exit_reason = "STOP_HIT"
+                        elif target1 and spot >= target1:
+                            exit_reason = "TARGET_HIT"
+                    else:
+                        if stop and spot >= stop:
+                            exit_reason = "STOP_HIT"
+                        elif target1 and spot <= target1:
+                            exit_reason = "TARGET_HIT"
+
+                    if exit_reason:
+                        with TRADE_LOCK:
+                            trade["status"] = "CLOSED"
+                            trade["exit_reason"] = exit_reason
+                            trade["exit_price"] = spot
+                            trade["closed_at"] = now.strftime("%H:%M:%S")
+                        app.logger.info(
+                            "TRADE CLOSED | %s | %s | %s @ %s",
+                            instrument_label,
+                            side,
+                            exit_reason,
+                            spot,
+                        )
+                        # Clear trade after a delay so frontend can show it
+                        socketio.sleep(5)
+                        with TRADE_LOCK:
+                            if key in ACTIVE_TRADE and ACTIVE_TRADE[key].get("status") == "CLOSED":
+                                del ACTIVE_TRADE[key]
+
+        socketio.sleep(TRADE_CHECK_SECONDS)
+
+
+def start_signal_workers(instrument):
+    """Start signal and trade check workers."""
+    if not GROK_API_KEY:
+        app.logger.warning("Signal workers not started: XAI_API_KEY missing.")
+        return
+
+    socketio.start_background_task(
+        signal_worker,
+        dict(instrument),
+        option_chain_worker_generation,
+    )
+    socketio.start_background_task(
+        trade_check_worker,
+        dict(instrument),
+        option_chain_worker_generation,
+    )
+
+
+@app.route("/api/signal")
+def api_signal():
+    """Return current signal and active trade."""
+    if not session.get("username"):
+        return jsonify({"error": "Unauthorized"}), 401
+
+    security_id = request.args.get("security_id", "").strip()
+    exchange_segment = request.args.get("exchange_segment", "").strip()
+
+    key = (str(security_id), str(exchange_segment))
+
+    with SIGNAL_LOCK:
+        signal_data = SIGNAL_CACHE.get(key, {})
+
+    with TRADE_LOCK:
+        trade = ACTIVE_TRADE.get(key)
+
+    return jsonify({
+        "signal": signal_data.get("result"),
+        "updated_at": signal_data.get("updated_at"),
+        "trade": trade,
+    })
+
+
+# ==================================================
+# 5-MINUTE CANDLE TEXT FILE LOGGER
+# ==================================================
+
+def get_candle_file_paths(instrument):
+    """Get current and previous day candle file paths based on instrument name."""
+    name = (instrument.get("name") or instrument.get("symbol") or "UNKNOWN").upper()
+    name = name.replace(" ", "_")
+    current = BASE_DIR / f"{name}_5m_candles.txt"
+    prev = BASE_DIR / f"{name}_5m_candles_prev.txt"
+    return current, prev
+CANDLE_LOG_LOCK = Lock()
+CANDLE_LOG_INTERVAL = 300  # 5 minutes
+CANDLE_LOG_DATE = None  # Track current date for rotation
+
+
+def rotate_candle_files(instrument):
+    """Rotate current day file to previous day when date changes."""
+    global CANDLE_LOG_DATE
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    current_file, prev_file = get_candle_file_paths(instrument)
+
+    if CANDLE_LOG_DATE is None:
+        CANDLE_LOG_DATE = today
+        return current_file, prev_file
+
+    if today != CANDLE_LOG_DATE:
+        if current_file.exists():
+            current_file.rename(prev_file)
+            app.logger.info("Rotated candle file: %s -> %s", current_file.name, prev_file.name)
+        CANDLE_LOG_DATE = today
+
+    return current_file, prev_file
+
+
+def write_5m_candles_to_file(instrument):
+    """Fetch 5-minute candles from market open and write to text file.
+
+    Works even after market close — writes all candles from 09:15 to 15:30.
+    Maintains current day and previous day files.
+    """
+    if dhan_client is None:
+        app.logger.warning("Candle logger skipped: Dhan client not available.")
+        return
+
+    # Check for date rotation and get file paths
+    current_file, prev_file = rotate_candle_files(instrument)
+
+    try:
+        now = datetime.now(ZoneInfo("Asia/Kolkata"))
+        market_open = now.replace(hour=9, minute=15, second=0, microsecond=0)
+        market_close = now.replace(hour=15, minute=30, second=0, microsecond=0)
+
+        # If before market open today, skip
+        if now < market_open:
+            app.logger.info("Candle logger skipped: before market open.")
+            return
+
+        from_date = now.date()
+        to_date = now.date()
+
+        app.logger.info(
+            "Fetching 5m candles for %s from %s to %s",
+            instrument.get("name") or instrument.get("security_id"),
+            from_date,
+            to_date
+        )
+
+        response = dhan_client.intraday_minute_data(
+            security_id=str(instrument["security_id"]),
+            exchange_segment=instrument["exchange_segment"],
+            instrument_type=instrument.get("instrument_type", "INDEX"),
+            from_date=from_date.strftime("%Y-%m-%d"),
+            to_date=to_date.strftime("%Y-%m-%d"),
+            interval=5,
+            oi=False
+        )
+
+        if not isinstance(response, dict):
+            app.logger.warning("Candle API returned non-dict response.")
+            return
+
+        if str(response.get("status", "")).lower() not in ("success", "ok"):
+            app.logger.warning(
+                "Candle API status: %s remarks: %s",
+                response.get("status"),
+                response.get("remarks") or response.get("message")
+            )
+            return
+
+        data = response.get("data") or {}
+        # Handle nested data
+        if isinstance(data.get("data"), dict):
+            data = data["data"]
+
+        timestamps = data.get("timestamp") or data.get("time") or []
+        opens = data.get("open") or []
+        highs = data.get("high") or []
+        lows = data.get("low") or []
+        closes = data.get("close") or []
+        volumes = data.get("volume") or []
+
+        total = min(len(timestamps), len(opens), len(highs), len(lows), len(closes))
+        app.logger.info("Candle API returned %s raw points.", total)
+
+        if total == 0:
+            app.logger.warning("No candle data returned from API.")
+            return
+
+        lines = [f"NIFTY 5m Candles ({from_date} since 09:15):"]
+        written = 0
+
+        for i in range(total):
+            try:
+                ts = timestamps[i]
+                if isinstance(ts, str):
+                    if ts.isdigit():
+                        ts = int(ts)
+                    else:
+                        ts = int(datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp())
+                ts = int(ts)
+                if ts > 1000000000000:
+                    ts = ts // 1000
+
+                candle_time = datetime.fromtimestamp(ts, ZoneInfo("Asia/Kolkata"))
+
+                # Only include candles between market open and close
+                if candle_time < market_open or candle_time > market_close:
+                    continue
+
+                o = float(opens[i])
+                h = float(highs[i])
+                l = float(lows[i])
+                c = float(closes[i])
+                v = float(volumes[i]) if i < len(volumes) else 0
+
+                lines.append(
+                    f"{candle_time.strftime('%H:%M')}  "
+                    f"O:{o:.0f} H:{h:.0f} L:{l:.0f} C:{c:.0f} V:{v:.0f}"
+                )
+                written += 1
+            except (ValueError, TypeError, OverflowError):
+                continue
+
+        if written == 0:
+            app.logger.warning("No candles within market hours (09:15-15:30).")
+            return
+
+        # Calculate Volume Profile from candles
+        vp_text = ""
+        try:
+            prices_vol = []
+            for line in lines[1:]:
+                parts = line.split()
+                if len(parts) >= 6:
+                    h = float(parts[2].replace("H:", ""))
+                    l = float(parts[3].replace("L:", ""))
+                    c = float(parts[4].replace("C:", ""))
+                    v = float(parts[5].replace("V:", ""))
+                    prices_vol.append(((h + l + c) / 3, v))
+
+            if prices_vol:
+                all_p = [p for p, _ in prices_vol]
+                pmin, pmax = min(all_p), max(all_p)
+                bins = 30
+                bsize = (pmax - pmin) / bins if pmax > pmin else 1
+                vol_map = {}
+                for tp, vol in prices_vol:
+                    idx = min(int((tp - pmin) / bsize), bins - 1) if bsize > 0 else 0
+                    bp = pmin + (idx + 0.5) * bsize
+                    vol_map[bp] = vol_map.get(bp, 0) + vol
+
+                if vol_map:
+                    sp = sorted(vol_map.keys())
+                    poc = max(vol_map, key=vol_map.get)
+                    tot = sum(vol_map.values())
+                    target = tot * 0.7
+                    pi = sp.index(poc)
+                    va, li, hi = vol_map[poc], pi, pi
+                    while va < target and (li > 0 or hi < len(sp) - 1):
+                        lv = vol_map.get(sp[li - 1], 0) if li > 0 else 0
+                        hv = vol_map.get(sp[hi + 1], 0) if hi < len(sp) - 1 else 0
+                        if lv >= hv and li > 0:
+                            li -= 1
+                            va += lv
+                        elif hi < len(sp) - 1:
+                            hi += 1
+                            va += hv
+                        else:
+                            break
+                    vp_text = f"\n\nVolume Profile:\nPOC: {poc:.2f}\nVAH: {sp[hi]:.2f}\nVAL: {sp[li]:.2f}\n"
+        except Exception:
+            pass
+
+        with CANDLE_LOG_LOCK:
+            current_file.write_text("\n".join(lines) + vp_text, encoding="utf-8")
+
+        app.logger.info("Wrote %s 5m candles to %s", written, current_file.name)
+
+    except Exception:
+        app.logger.exception("Failed to write 5m candles to file.")
+
+
+def candle_log_worker(instrument, generation):
+    """Background worker that writes 5m candles every 5 minutes."""
+    instrument_label = instrument.get("name") or instrument.get("security_id")
+
+    app.logger.info("5m candle logger started for %s", instrument_label)
+
+    while True:
+        with option_chain_worker_lock:
+            if generation != option_chain_worker_generation:
+                app.logger.info("5m candle logger stopped for %s", instrument_label)
+                return
+
+        write_5m_candles_to_file(instrument)
+        socketio.sleep(CANDLE_LOG_INTERVAL)
+
+
+def start_candle_logger(instrument):
+    """Start the 5-minute candle text file logger."""
+    if dhan_client is None:
+        return
+
+    socketio.start_background_task(
+        candle_log_worker,
+        dict(instrument),
+        option_chain_worker_generation
+    )
 
 
 # ==================================================
@@ -2094,6 +2796,12 @@ def full_chart():
 
         # Start the 15-second Option Chain logger for this Full Chart instrument.
         start_option_chain_monitor(instrument)
+
+        # Start the 5-minute candle text file logger.
+        start_candle_logger(instrument)
+
+        # Start Grok signal workers.
+        start_signal_workers(instrument)
 
         # Resolve nearest option expiry so the full chart can display it.
         nearest_expiry = None
